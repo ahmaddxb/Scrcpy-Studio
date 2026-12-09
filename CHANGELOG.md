@@ -2,6 +2,11 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.17] - 2026-12-09
+
+### Changed
+- Maintenance release to verify in-app self-update, `%LOCALAPPDATA%\Scrcpy Studio` config preservation, and non-elevated restart behavior.
+
 ## [v1.0.16] - 2026-12-09
 
 ### Fixed
