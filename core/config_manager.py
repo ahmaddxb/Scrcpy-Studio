@@ -30,10 +30,30 @@ def _is_dir_writable(path: Path) -> bool:
         return False
 
 
+def _is_installed_in_protected_dir(path: Path) -> bool:
+    """Return True if path resides inside Windows Program Files (read-only for normal users)."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "ProgramW6432"):
+        pf = os.environ.get(env_key)
+        if not pf:
+            continue
+        try:
+            if resolved.is_relative_to(Path(pf).resolve()):
+                return True
+        except (ValueError, OSError):
+            pass
+    return False
+
+
 def get_data_dir() -> Path:
     """Return writable directory for user config, cached icons, and user-updated binaries."""
     root = get_project_root()
-    if not getattr(sys, "frozen", False) or _is_dir_writable(root):
+    if not getattr(sys, "frozen", False):
+        return root
+    if not _is_installed_in_protected_dir(root) and _is_dir_writable(root):
         return root
 
     local_app_data = os.environ.get("LOCALAPPDATA")
@@ -749,9 +769,9 @@ class ConfigManager:
     def get_writable_scrcpy_dir(self) -> Path:
         """Return a writable target directory for Scrcpy binary downloads/updates."""
         project_root = get_project_root()
-        if _is_dir_writable(project_root):
+        if not _is_installed_in_protected_dir(project_root) and _is_dir_writable(project_root):
             current = self.get_scrcpy_bin_dir()
-            if _is_dir_writable(current):
+            if not _is_installed_in_protected_dir(current) and _is_dir_writable(current):
                 return current
             return project_root / "scrcpy"
         return get_data_dir() / "scrcpy"

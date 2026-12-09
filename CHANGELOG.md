@@ -2,6 +2,15 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.16] - 2026-12-09
+
+### Fixed
+- Fixed in-app self-update in `C:\Program Files\Scrcpy Studio` resetting settings after UAC restart by always routing `Program Files` installs to `%LOCALAPPDATA%\Scrcpy Studio` (`_is_installed_in_protected_dir()`) even when elevated, and relaunching `ScrcpyStudio.exe` non-elevated via `explorer.exe`.
+
+### Improved
+- Synced `AppUpdaterDialog` check results (`update_checked` signal) immediately back to the top header version badge (`lbl_app_ver`).
+- Added a 3-hour periodic background update check (`_app_update_timer`) with once-per-version toast deduplication.
+
 ## [v1.0.15] - 2026-12-09
 
 ### Added

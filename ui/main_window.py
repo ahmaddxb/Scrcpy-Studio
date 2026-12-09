@@ -152,8 +152,12 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(500, self._auto_connect_pinned_devices)
         # Check if scrcpy is downloaded on first launch
         QTimer.singleShot(800, self._check_startup_scrcpy_status)
-        # Check for Scrcpy Studio app updates in background
+        # Check for Scrcpy Studio app updates in background (and re-check every 3 hours)
         QTimer.singleShot(2500, self._check_app_updates_in_background)
+        self._app_update_timer = QTimer(self)
+        self._app_update_timer.setInterval(3 * 60 * 60 * 1000)
+        self._app_update_timer.timeout.connect(self._check_app_updates_in_background)
+        self._app_update_timer.start()
 
     def _setup_ui(self):
         central_widget = QWidget(self)
@@ -1259,11 +1263,25 @@ class MainWindow(QMainWindow):
 
     def _check_app_updates_in_background(self):
         """Quiet background check for Scrcpy Studio releases on GitHub."""
+        existing = getattr(self, "_bg_app_checker", None)
+        if existing is not None:
+            try:
+                if existing.isRunning():
+                    return
+            except RuntimeError:
+                pass
         self._bg_app_checker = AppUpdateChecker(APP_VERSION, self)
         self._bg_app_checker.check_finished.connect(self._on_bg_app_update_checked)
+        self._bg_app_checker.finished.connect(self._on_bg_app_checker_done)
         self._bg_app_checker.start()
 
-    def _on_bg_app_update_checked(self, has_update: bool, release_info: dict, message: str):
+    def _on_bg_app_checker_done(self):
+        checker = getattr(self, "_bg_app_checker", None)
+        self._bg_app_checker = None
+        if checker is not None:
+            checker.deleteLater()
+
+    def _on_bg_app_update_checked(self, has_update: bool, release_info: dict, message: str, notify: bool = True):
         """If a newer Scrcpy Studio version is available on GitHub, highlight the Studio badge."""
         if has_update and release_info:
             tag = release_info.get("tag", "")
@@ -1273,12 +1291,14 @@ class MainWindow(QMainWindow):
                 "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284C7, stop:1 #38BDF8); "
                 "color: #FFFFFF; font-weight: 800; font-size: 11px; padding: 2px 9px; border-radius: 4px; border: 1px solid #7DD3FC;"
             )
-            self._notify(
-                "Scrcpy Studio Update Available",
-                f"Scrcpy Studio {tag} is available on GitHub with new features and improvements!",
-                QSystemTrayIcon.Information,
-                5000,
-            )
+            if notify and tag != getattr(self, "_notified_app_update_tag", ""):
+                self._notified_app_update_tag = tag
+                self._notify(
+                    "Scrcpy Studio Update Available",
+                    f"Scrcpy Studio {tag} is available on GitHub with new features and improvements!",
+                    QSystemTrayIcon.Information,
+                    5000,
+                )
         else:
             self.lbl_app_ver.setText(APP_VERSION)
             self.lbl_app_ver.setToolTip(f"Scrcpy Studio {APP_VERSION} (Up to Date • Click to check for updates)")
@@ -1288,6 +1308,7 @@ class MainWindow(QMainWindow):
 
     def _open_app_updater_dialog(self):
         dlg = AppUpdaterDialog(self)
+        dlg.update_checked.connect(lambda has_upd, info, msg: self._on_bg_app_update_checked(has_upd, info, msg, notify=False))
         dlg.exec()
 
     def _on_bg_update_check_finished(self, has_update: bool, release_info: dict, message: str):

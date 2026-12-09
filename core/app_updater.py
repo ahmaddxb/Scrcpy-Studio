@@ -13,9 +13,9 @@ from typing import Dict, Optional, Tuple
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from core.config_manager import _is_dir_writable
+from core.config_manager import _is_dir_writable, _is_installed_in_protected_dir
 
-APP_VERSION = "v1.0.15"
+APP_VERSION = "v1.0.16"
 GITHUB_STUDIO_API = "https://api.github.com/repos/ahmaddxb/Scrcpy-Studio/releases/latest"
 
 
@@ -176,6 +176,11 @@ class AppUpdateInstaller(QThread):
             # 3. Create helper PowerShell updater script to safely swap executable upon application exit
             target_exe = get_current_executable_path()
             ps1_path = temp_dir / "update.ps1"
+            is_protected = _is_installed_in_protected_dir(target_exe.parent) or not _is_dir_writable(target_exe.parent)
+            if is_protected:
+                relaunch_cmd = f"Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{str(target_exe)}\"'"
+            else:
+                relaunch_cmd = f"Start-Process -FilePath '{str(target_exe)}' -WorkingDirectory '{str(target_exe.parent)}'"
 
             ps1_script = f"""$ErrorActionPreference = 'SilentlyContinue'
 
@@ -199,7 +204,7 @@ for ($i = 0; $i -lt 15; $i++) {{
         Start-Sleep -Seconds 1
     }}
 }}
-Start-Process -FilePath '{str(target_exe)}' -WorkingDirectory '{str(target_exe.parent)}'
+{relaunch_cmd}
 """
             with open(ps1_path, "w", encoding="utf-8") as f:
                 f.write(ps1_script)

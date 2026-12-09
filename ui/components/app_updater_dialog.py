@@ -28,6 +28,7 @@ class AppUpdaterDialog(QDialog):
     """Modern UI dialog for checking, downloading, and auto-updating Scrcpy Studio releases from GitHub."""
 
     app_updated = Signal(str)  # Emits new version string when update completes
+    update_checked = Signal(bool, dict, str)  # (has_update, release_info, message)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -198,6 +199,7 @@ class AppUpdaterDialog(QDialog):
             return
 
         self.latest_release_info = release_info
+        self.update_checked.emit(has_update, release_info, msg)
         tag = release_info.get("tag", "Unknown")
         self.lbl_latest_ver.setText(tag)
 
