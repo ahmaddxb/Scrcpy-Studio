@@ -148,69 +148,88 @@ class NetworkScannerWorker(QThread):
         self.finished.connect(lambda: _ACTIVE_SCAN_WORKERS.discard(self))
         self.start()
 
+    def _get_connected_serials(self) -> Set[str]:
+        """Query currently connected ADB serials quickly via `adb devices`."""
+        serials: Set[str] = set()
+        try:
+            code, out, _ = self.adb._run_cmd(["devices"], timeout=3)
+            if code == 0 and out:
+                for line in out.splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("List of devices"):
+                        continue
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        serials.add(parts[0])
+        except Exception:
+            pass
+        return serials
+
     def run(self):
         discovered: List[DiscoveredWirelessDevice] = []
-        already_connected_serials: Set[str] = set()
-
         if not self._running:
             return
 
-        try:
-            connected = self.adb.list_devices()
-            for d in connected:
-                already_connected_serials.add(d.serial)
-        except Exception:
-            pass
-
+        already_connected_serials = self._get_connected_serials()
         if not self._running:
             return
 
         found_endpoints: Set[str] = set()
 
-        # 0. Immediate Priority Probe (Pinned & Recent Devices)
-        # Check known devices with a higher timeout & retries to wake phone Wi-Fi chips (DTIM) and resolve ARP
-        if self.priority_endpoints:
-            for ep_str in self.priority_endpoints:
+        # 0 & 1. Run Priority Endpoints (pinned/recent) and ADB mDNS discovery in parallel
+        parsed_priority: List[Tuple[str, int]] = []
+        for ep_str in self.priority_endpoints:
+            try:
+                if ":" in ep_str:
+                    p_ip, p_port_str = ep_str.split(":", 1)
+                    parsed_priority.append((p_ip.strip(), int(p_port_str.strip())))
+                elif ep_str.strip():
+                    parsed_priority.append((ep_str.strip(), 5555))
+            except Exception:
+                pass
+
+        phase0_workers = min(20, max(2, len(parsed_priority) + 1))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=phase0_workers) as p_exec:
+            mdns_future = p_exec.submit(self._scan_mdns)
+            prio_futures = [
+                p_exec.submit(self._check_socket, p_ip, p_port, 0.4, 1)
+                for (p_ip, p_port) in parsed_priority
+            ]
+
+            for fut in concurrent.futures.as_completed(prio_futures):
                 if not self._running:
                     return
                 try:
-                    if ":" in ep_str:
-                        p_ip, p_port_str = ep_str.split(":", 1)
-                        p_port = int(p_port_str)
-                    else:
-                        p_ip = ep_str
-                        p_port = 5555
-
-                    res = self._check_socket(p_ip, p_port, timeout=0.6, retries=2)
-                    if res and self._running:
-                        found_ip, found_port = res
-                        found_ep = f"{found_ip}:{found_port}"
-                        if found_ep not in found_endpoints:
-                            found_endpoints.add(found_ep)
-                            dev = DiscoveredWirelessDevice(
-                                ip=found_ip,
-                                port=found_port,
-                                hostname="",
-                                is_already_connected=(found_ep in already_connected_serials)
-                            )
-                            discovered.append(dev)
-                            self.device_found.emit(dev)
+                    res = fut.result()
                 except Exception:
-                    pass
+                    res = None
+                if res:
+                    found_ip, found_port = res
+                    found_ep = f"{found_ip}:{found_port}"
+                    if found_ep not in found_endpoints:
+                        found_endpoints.add(found_ep)
+                        dev = DiscoveredWirelessDevice(
+                            ip=found_ip,
+                            port=found_port,
+                            hostname="",
+                            is_already_connected=(found_ep in already_connected_serials),
+                        )
+                        discovered.append(dev)
+                        self.device_found.emit(dev)
 
-        if not self._running:
-            return
+            try:
+                mdns_devices = mdns_future.result()
+            except Exception:
+                mdns_devices = []
 
-        # 1. Check ADB mDNS discovery (Android 11+ Wireless Debugging)
-        mdns_devices = self._scan_mdns()
-        for dev in mdns_devices:
-            if not self._running:
-                return
-            if dev.endpoint not in found_endpoints:
-                found_endpoints.add(dev.endpoint)
-                dev.is_already_connected = (dev.endpoint in already_connected_serials)
-                discovered.append(dev)
-                self.device_found.emit(dev)
+            for dev in mdns_devices:
+                if not self._running:
+                    return
+                if dev.endpoint not in found_endpoints:
+                    found_endpoints.add(dev.endpoint)
+                    dev.is_already_connected = (dev.endpoint in already_connected_serials)
+                    discovered.append(dev)
+                    self.device_found.emit(dev)
 
         if not self._running:
             return
@@ -231,12 +250,12 @@ class NetworkScannerWorker(QThread):
         total = len(targets)
         completed = 0
 
-        # Scan targets in parallel with paced worker pool to avoid triggering enterprise AP SYN-flood filters
-        workers = min(75, max(30, len(targets) // 4)) if targets else 30
+        # Scan targets in parallel with fast 250ms socket probes
+        workers = min(100, max(50, len(targets) // 2)) if targets else 50
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
         try:
             future_to_target = {
-                self._executor.submit(self._check_socket, ip, port, 0.5, 1): (ip, port)
+                self._executor.submit(self._check_socket, ip, port, 0.25, 0): (ip, port)
                 for (ip, port) in targets
             }
 
@@ -244,7 +263,7 @@ class NetworkScannerWorker(QThread):
                 if not self._running:
                     break
                 completed += 1
-                if completed % 10 == 0 or completed == total:
+                if completed % 5 == 0 or completed == total:
                     if self._running:
                         self.progress.emit(completed, total)
 

@@ -1,3 +1,5 @@
+import html
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -22,6 +24,60 @@ from core.app_updater import (
     AppUpdateInstaller,
     apply_update_and_restart,
 )
+
+
+def _markdown_to_html(text: str) -> str:
+    """Convert lightweight release-note Markdown (headings, bold, inline code, bullets, URLs) to HTML."""
+    lines = text.splitlines()
+    html_parts = []
+    in_list = False
+
+    def _inline(s: str) -> str:
+        s = html.escape(s)
+        s = re.sub(
+            r"(https?://[^\s<>]+)",
+            r'<a href="\1" style="color:#38BDF8; text-decoration:none;">\1</a>',
+            s,
+        )
+        s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+        s = re.sub(
+            r"`([^`]+)`",
+            r'<code style="background:#1E293B; color:#7DD3FC; padding:1px 4px; border-radius:3px;">\1</code>',
+            s,
+        )
+        return s
+
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            if in_list:
+                html_parts.append("</ul>")
+                in_list = False
+            continue
+        if stripped.startswith("### "):
+            if in_list:
+                html_parts.append("</ul>")
+                in_list = False
+            html_parts.append(f"<h4 style='color:#7DD3FC; margin:10px 0 4px 0;'>{_inline(stripped[4:])}</h4>")
+        elif stripped.startswith("## "):
+            if in_list:
+                html_parts.append("</ul>")
+                in_list = False
+            html_parts.append(f"<h3 style='color:#38BDF8; margin:10px 0 4px 0;'>{_inline(stripped[3:])}</h3>")
+        elif stripped.startswith("- ") or stripped.startswith("* "):
+            if not in_list:
+                html_parts.append("<ul style='margin:4px 0 8px 18px; padding:0;'>")
+                in_list = True
+            html_parts.append(f"<li style='margin-bottom:4px;'>{_inline(stripped[2:])}</li>")
+        else:
+            if in_list:
+                html_parts.append("</ul>")
+                in_list = False
+            html_parts.append(f"<p style='margin:4px 0;'>{_inline(stripped)}</p>")
+
+    if in_list:
+        html_parts.append("</ul>")
+    return "\n".join(html_parts)
 
 
 class AppUpdaterDialog(QDialog):
@@ -204,8 +260,8 @@ class AppUpdaterDialog(QDialog):
         self.lbl_latest_ver.setText(tag)
 
         # Populate Changelog Viewer
-        body_text = release_info.get("body", "").strip() or "<i>No release description provided on GitHub.</i>"
-        html_body = body_text.replace("\n", "<br>")
+        body_text = release_info.get("body", "").strip()
+        html_body = _markdown_to_html(body_text) if body_text else "<i>No release description provided on GitHub.</i>"
         self.txt_notes.setHtml(
             f"<h3 style='color:#38BDF8; margin-bottom:4px;'>{release_info.get('name', tag)}</h3>"
             f"<p style='color:#94A3B8; font-size:11px; margin-top:0px;'>Tag: {tag} • Published: {release_info.get('published_at', '')[:10]}</p>"

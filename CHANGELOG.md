@@ -2,6 +2,18 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.18] - 2026-12-09
+
+### Added
+- **File Explorer Side Image Preview Pane**: Added a collapsible **`🖼️ Preview`** panel in `ui/components/file_explorer.py` backed by `PreviewLoadWorker` that caches selected phone images, displays pixel dimensions and metadata, and provides **`👁️ Open`** and **`📋 Copy Image`** to clipboard.
+- **File Explorer Folder Upload & Rename**: Added **`📁 Upload Folder`** and **`✏️ Rename` (`F2`)** (`adb.rename_remote_path()`).
+- **Real Changelog Release Notes**: Updated `.github/workflows/build.yml` to extract matching sections from `CHANGELOG.md` into GitHub Releases, and added `_markdown_to_html()` in `AppUpdaterDialog` so release notes render cleanly with headings, bold labels, code pills, and bullet points.
+
+### Improved
+- **Faster Parallel Network Scanner**: Rebuilt `NetworkScannerWorker` (`core/network_scanner.py`) with lightweight `_get_connected_serials()` (`adb devices`), concurrent Phase 0 priority + mDNS probing, and a fast `250 ms` subnet sweep so `/24` scans finish without stalling at `0%`.
+- **Wider Wireless ADB Dialog & Fixed Table Layout**: Expanded `WirelessDialog` (`ui/components/wireless_dialog.py`) to `780×560` so all 4 tabs fit without scroll arrows, fixed truncated IP/Status columns and clipped `Disconnect` buttons, and removed nested double borders from the Enterprise Wi-Fi tip banner.
+- **Single CI Release Build**: Removed `branches: - main` from `.github/workflows/build.yml` `on.push` triggers so tag pushes no longer trigger duplicate workflow runs.
+
 ## [v1.0.17] - 2026-12-09
 
 ### Changed

@@ -475,6 +475,18 @@ class AdbManager:
         msg = out if out else err
         return code == 0, msg
 
+    def rename_remote_path(self, serial: str, old_path: str, new_path: str) -> Tuple[bool, str]:
+        """Rename or move a file or directory on the Android device."""
+        protected = {"", "/", "/sdcard", "/storage", "/storage/emulated", "/storage/emulated/0"}
+        if not old_path or not new_path or old_path.strip() in protected or new_path.strip() in protected:
+            return False, "Invalid or protected path."
+        code, out, err = self._run_cmd(
+            ["-s", serial, "shell", f"mv {self._sh_quote(old_path)} {self._sh_quote(new_path)}"],
+            timeout=15,
+        )
+        msg = out if out else err
+        return code == 0, msg
+
     def capture_screenshot_png(self, serial: str) -> Optional[bytes]:
         """Capture device screen as raw PNG bytes via `adb exec-out screencap -p`."""
         try:

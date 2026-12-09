@@ -40,7 +40,7 @@
 ### 🌐 6. Intelligent Network & Device Detection
 * **Real Network Interface Inspection**: Accurately differentiates between **`🌐 LAN`** (Wired Ethernet `eth0`, e.g. Android TV), **`📶 WiFi`** (`wlan0`), and **`🔌 USB`**, including Android 11+ mDNS TLS wireless debugging.
 * **Hardware Serial Profile Persistence**: All custom settings, presets, and friendly aliases are strictly tied to permanent hardware serials (`ro.serialno`), preventing lost configurations across IP/port changes.
-* **Subnet & mDNS Network Scanner**: High-speed parallel Wi-Fi discovery across 254 subnet IPs in < 1.5 seconds.
+* **Subnet & mDNS Network Scanner**: High-speed parallel priority + mDNS discovery and 250ms subnet sweeps across `/24` or `/22` networks.
 * **1-Click USB to Wireless (`📡 TCP 5555`)**: Switch any USB-connected device to wireless ADB port `5555` and auto-connect over Wi-Fi/LAN in one click so you can unplug USB immediately.
 * **Persistent Pinned Devices**: Pin frequently used USB/Wi-Fi/LAN devices with configurable auto-reconnect on startup and permanent offline badge memory.
 
@@ -72,7 +72,7 @@
 
 ### 🔄 11. Dual Interactive Badges & Auto-Updaters
 * **Interactive Header Version Badges**: Clearly distinguishes between the **Scrcpy Studio Version** (`v1.0.14`) and the **Bundled Scrcpy Engine Version** (`Scrcpy v5.0`) with zero layout clutter. Badges dynamically transform into glowing update pills (`v1.0.13 ⬆ v1.0.14`, `Scrcpy v4.1 ⬆ v5.0`) when releases are available.
-* **Scrcpy Studio Self-Updater**: Automatically checks the official Scrcpy Studio GitHub releases in the background, displays interactive header badges, and provides 1-click self-updating with changelog viewer.
+* **Scrcpy Studio Self-Updater**: Automatically checks the official Scrcpy Studio GitHub releases in the background (and every 3 hours), displays interactive header badges, and renders Markdown release notes from `CHANGELOG.md` inside the 1-click updater modal.
 * **Scrcpy Binary Downloader**: Automatically checks for official [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 64-bit Windows releases and extracts runtime binaries directly to `scrcpy/` with zero manual setup.
 * **Zero-Restart Scrcpy Upgrades & Seamless Reconnection**: Releases Windows file locks during runtime binary replacement by terminating background processes, instantly snapshots and re-establishes severed wireless ADB TCP links post-deployment, and refreshes child widgets with 0 required app restarts.
 
@@ -83,8 +83,9 @@
 * **Flicker-Free Windows Subprocess Engine**: Uses `DETACHED_PROCESS` and asynchronous Qt worker threads to eliminate pseudo-console flashes and maintain 60 FPS smooth GUI performance.
 
 ### 📂 13. Two-Way Android File Explorer (`📂 Files` Tab)
-* **Integrated Storage Browser**: Navigate `/sdcard`, `Download`, `DCIM/Camera`, `Pictures`, `Documents`, and `Music` with an editable path bar, live folder filter, and folder creation.
-* **Drag-and-Drop & Batch Transfers**: Drag files from Windows Explorer directly onto the tab to upload, batch-download selected files/folders with a live progress bar, delete items, or double-click any file to preview/open it on PC.
+* **Integrated Storage Browser**: Navigate `/sdcard`, `Download`, `DCIM/Camera`, `Pictures`, `Documents`, and `Music` with an editable path bar, live folder filter, folder creation, and `F2` rename.
+* **Drag-and-Drop & Batch Transfers**: Drag files/folders from Windows Explorer directly onto the tab to upload, use **`📁 Upload Folder`**, batch-download selected files/folders with a live progress bar, or delete items.
+* **Live Side Image Preview**: Collapsible **`🖼️ Preview`** pane loads selected phone images asynchronously, displays pixel dimensions and metadata, and offers 1-click **`👁️ Open`** and **`📋 Copy Image`** to clipboard.
 
 ---
 

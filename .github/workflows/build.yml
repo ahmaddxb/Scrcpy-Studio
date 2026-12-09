@@ -4,8 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       tag_name:
@@ -124,12 +122,63 @@ jobs:
           Write-Host "Built Windows Installer:"
           Get-ChildItem -Path "dist"
 
+      - name: Extract Release Notes from CHANGELOG.md
+        id: changelog
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+        run: |
+          $ver = if ($env:GITHUB_REF -like "refs/tags/*") {
+              $env:GITHUB_REF -replace "refs/tags/", ""
+          } elseif ($env:INPUT_TAG) {
+              $env:INPUT_TAG
+          } else {
+              ""
+          }
+          $cleanVer = $ver -replace '^[vV]', ''
+          $env:REL_TAG = $ver
+          $env:REL_CLEAN = $cleanVer
+          $found = python -c @"
+          import os, re
+          from pathlib import Path
+          p = Path('CHANGELOG.md')
+          if not p.exists():
+              print('')
+              raise SystemExit(0)
+          text = p.read_text(encoding='utf-8')
+          targets = {os.environ.get('REL_TAG', '').lower(), os.environ.get('REL_CLEAN', '').lower()} - {''}
+          lines = text.splitlines()
+          capturing = False
+          out = []
+          for line in lines:
+              m = re.match(r'^##\s+\[?([^\]\s]+)\]?', line)
+              if m:
+                  heading = m.group(1).strip().lower()
+                  if capturing:
+                      break
+                  if heading in targets or heading.lstrip('v') in {t.lstrip('v') for t in targets}:
+                      capturing = True
+                      continue
+              elif capturing:
+                  out.append(line)
+          body = '\n'.join(out).strip()
+          if body:
+              Path('release_notes.md').write_text(body + '\n', encoding='utf-8')
+              print('release_notes.md')
+          else:
+              print('')
+          "@
+          $notesPath = ($found | Out-String).Trim()
+          "notes_path=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Extracted release notes path: '$notesPath'"
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name != '')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
           name: ${{ github.event.inputs.release_title || github.ref_name }}
+          body_path: ${{ steps.changelog.outputs.notes_path }}
           files: dist/ScrcpyStudio-*.exe
           draft: false
           prerelease: ${{ github.event.inputs.is_prerelease || false }}

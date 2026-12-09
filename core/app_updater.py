@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from core.config_manager import _is_dir_writable, _is_installed_in_protected_dir
 
-APP_VERSION = "v1.0.17"
+APP_VERSION = "v1.0.18"
 GITHUB_STUDIO_API = "https://api.github.com/repos/ahmaddxb/Scrcpy-Studio/releases/latest"
 
 

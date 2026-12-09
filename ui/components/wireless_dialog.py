@@ -44,8 +44,8 @@ class WirelessDialog(QDialog):
         self.discovered_devices: List[DiscoveredWirelessDevice] = []
 
         self.setWindowTitle("📶 Wireless ADB & Network Device Discovery")
-        self.resize(580, 480)
-        self.setMinimumSize(520, 420)
+        self.resize(780, 560)
+        self.setMinimumSize(700, 480)
         self.setModal(True)
         self._setup_ui()
         # Automatically trigger a scan on open
@@ -57,6 +57,7 @@ class WirelessDialog(QDialog):
         layout.setSpacing(12)
 
         self.tabs = QTabWidget()
+        self.tabs.setUsesScrollButtons(False)
 
         # ==========================================
         # --- TAB 1: 🔍 NETWORK AUTO-SCANNER ---
@@ -115,15 +116,22 @@ class WirelessDialog(QDialog):
         self.table_devs = QTableWidget()
         self.table_devs.setColumnCount(4)
         self.table_devs.setHorizontalHeaderLabels(["Endpoint", "Host / Device", "Status", "Action"])
-        self.table_devs.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.table_devs.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
         self.table_devs.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table_devs.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.table_devs.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.table_devs.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table_devs.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
+        self.table_devs.setColumnWidth(0, 195)
+        self.table_devs.setColumnWidth(2, 125)
+        self.table_devs.setColumnWidth(3, 130)
         self.table_devs.verticalHeader().setVisible(False)
+        self.table_devs.verticalHeader().setDefaultSectionSize(38)
+        self.table_devs.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table_devs.setAlternatingRowColors(True)
         self.table_devs.setSelectionBehavior(QTableWidget.SelectRows)
         self.table_devs.setStyleSheet("""
             QTableWidget {
                 background-color: #0E1015;
+                alternate-background-color: #13161E;
                 border: 1px solid #232732;
                 border-radius: 6px;
                 gridline-color: #1F222B;
@@ -132,7 +140,7 @@ class WirelessDialog(QDialog):
                 background-color: #181A22;
                 color: #94A3B8;
                 border: none;
-                padding: 6px;
+                padding: 6px 8px;
                 font-weight: 600;
                 font-size: 11px;
             }
@@ -141,14 +149,16 @@ class WirelessDialog(QDialog):
 
         # Enterprise / Office Wi-Fi Tip Banner
         tip_box = QFrame()
-        tip_box.setStyleSheet("background-color: #141721; border: 1px solid #1E293B; border-radius: 6px; padding: 4px;")
+        tip_box.setObjectName("tipBox")
+        tip_box.setStyleSheet("QFrame#tipBox { background-color: #141721; border: 1px solid #1E293B; border-radius: 6px; }")
         l_tip = QHBoxLayout(tip_box)
-        l_tip.setContentsMargins(8, 4, 8, 4)
-        l_tip.setSpacing(8)
+        l_tip.setContentsMargins(12, 8, 12, 8)
+        l_tip.setSpacing(10)
         tip_icon = QLabel("💡")
+        tip_icon.setStyleSheet("border: none; background: transparent; font-size: 14px;")
         tip_text = QLabel("<b>Work / Enterprise Wi-Fi:</b> If corporate AP isolation or Android 11+ dynamic ports prevent scanner discovery, connect directly via <b>🌐 Direct IP Connect</b> using your phone's displayed IP & Port.")
         tip_text.setWordWrap(True)
-        tip_text.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        tip_text.setStyleSheet("color: #94A3B8; font-size: 11px; border: none; background: transparent;")
         l_tip.addWidget(tip_icon)
         l_tip.addWidget(tip_text, 1)
         l_scan.addWidget(tip_box)
@@ -368,18 +378,33 @@ class WirelessDialog(QDialog):
         self.table_devs.setItem(row, 2, item_status)
 
         # Action Button (Disconnect if already connected, else Connect)
-        if dev.is_already_connected:
-            btn_action = QPushButton("🔌 Disconnect")
-            btn_action.setFixedHeight(26)
-            btn_action.setStyleSheet("font-size: 11px; padding: 4px 8px; color: #EF4444;")
-            btn_action.clicked.connect(lambda _, ep=dev.endpoint: self._disconnect_from_endpoint(ep))
-        else:
-            btn_action = QPushButton("⚡ Connect")
-            btn_action.setFixedHeight(26)
-            btn_action.setObjectName("primaryBtn")
-            btn_action.clicked.connect(lambda _, ep=dev.endpoint: self._connect_to_endpoint(ep))
+        self.table_devs.setCellWidget(row, 3, self._create_action_cell(dev.endpoint, dev.is_already_connected))
 
-        self.table_devs.setCellWidget(row, 3, btn_action)
+    def _create_action_cell(self, endpoint: str, connected: bool) -> QWidget:
+        """Build a padded table cell container holding the Connect or Disconnect button."""
+        container = QWidget()
+        container.setStyleSheet("background: transparent;")
+        cell_layout = QHBoxLayout(container)
+        cell_layout.setContentsMargins(6, 4, 6, 4)
+        cell_layout.setAlignment(Qt.AlignCenter)
+
+        if connected:
+            btn = QPushButton("🔌 Disconnect")
+            btn.setFixedHeight(26)
+            btn.setMinimumWidth(108)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet("font-size: 11px; padding: 3px 10px; color: #EF4444;")
+            btn.clicked.connect(lambda _, ep=endpoint: self._disconnect_from_endpoint(ep))
+        else:
+            btn = QPushButton("⚡ Connect")
+            btn.setFixedHeight(26)
+            btn.setMinimumWidth(108)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setObjectName("primaryBtn")
+            btn.clicked.connect(lambda _, ep=endpoint: self._connect_to_endpoint(ep))
+
+        cell_layout.addWidget(btn)
+        return container
 
     def _on_scan_finished(self, discovered_list: List[DiscoveredWirelessDevice]):
         self.btn_scan.setEnabled(True)
@@ -434,18 +459,7 @@ class WirelessDialog(QDialog):
                 self.table_devs.setItem(row, 2, item_status)
 
                 # Action Column (3)
-                if connected:
-                    btn = QPushButton("🔌 Disconnect")
-                    btn.setFixedHeight(26)
-                    btn.setStyleSheet("font-size: 11px; padding: 4px 8px; color: #EF4444;")
-                    btn.clicked.connect(lambda _, ep=endpoint: self._disconnect_from_endpoint(ep))
-                else:
-                    btn = QPushButton("⚡ Connect")
-                    btn.setFixedHeight(26)
-                    btn.setObjectName("primaryBtn")
-                    btn.clicked.connect(lambda _, ep=endpoint: self._connect_to_endpoint(ep))
-
-                self.table_devs.setCellWidget(row, 3, btn)
+                self.table_devs.setCellWidget(row, 3, self._create_action_cell(endpoint, connected))
                 break
 
     def _do_connect(self):

@@ -1,3 +1,5 @@
+import hashlib
+import tempfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -119,3 +121,43 @@ class BatchTransferWorker(QThread):
             self.finished.emit(False, f"{verb} {ok_count}/{total} item(s). Errors: {'; '.join(errors[:2])}")
         else:
             self.finished.emit(False, f"Transfer failed: {'; '.join(errors[:2])}")
+
+
+class PreviewLoadWorker(QThread):
+    """Background worker to pull a remote image into a local temp cache for side-pane preview."""
+
+    preview_ready = Signal(str, str, str)  # (remote_path, local_path, error_msg)
+
+    def __init__(
+        self,
+        adb: AdbManager,
+        serial: str,
+        remote_path: str,
+        size: int = 0,
+        parent: Optional[QObject] = None,
+    ):
+        super().__init__(parent)
+        self.adb = adb
+        self.serial = serial
+        self.remote_path = remote_path
+        self.size = size
+
+    def run(self):
+        try:
+            cache_dir = Path(tempfile.gettempdir()) / "scrcpy_studio_preview"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha1(f"{self.serial}:{self.remote_path}".encode("utf-8")).hexdigest()[:10]
+            filename = self.remote_path.rstrip("/").split("/")[-1] or "preview"
+            local_file = cache_dir / f"{digest}_{filename}"
+
+            if local_file.exists() and self.size > 0 and local_file.stat().st_size == self.size:
+                self.preview_ready.emit(self.remote_path, str(local_file), "")
+                return
+
+            ok, msg = self.adb.pull_file(self.serial, self.remote_path, str(local_file))
+            if ok and local_file.exists():
+                self.preview_ready.emit(self.remote_path, str(local_file), "")
+            else:
+                self.preview_ready.emit(self.remote_path, "", msg or "Failed to load preview")
+        except Exception as e:
+            self.preview_ready.emit(self.remote_path, "", str(e))

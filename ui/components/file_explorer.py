@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -27,7 +28,10 @@ from PySide6.QtWidgets import (
 
 from core.adb_manager import AdbManager
 from core.config_manager import ConfigManager
-from core.file_manager import BatchTransferWorker, DirListWorker
+from core.file_manager import BatchTransferWorker, DirListWorker, PreviewLoadWorker
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+MAX_PREVIEW_BYTES = 25 * 1024 * 1024
 
 
 def _format_size(num_bytes: int) -> str:
@@ -65,7 +69,12 @@ class FileExplorerWidget(QWidget):
         self._needs_refresh: bool = False
         self._list_worker: Optional[DirListWorker] = None
         self._transfer_worker: Optional[BatchTransferWorker] = None
+        self._preview_worker: Optional[PreviewLoadWorker] = None
         self._pending_preview_file: Optional[Path] = None
+        self._active_preview_remote: str = ""
+        self._active_preview_entry: Optional[Dict] = None
+        self._current_preview_local: Optional[Path] = None
+        self._current_preview_image: Optional[QImage] = None
 
         self.setAcceptDrops(True)
         self._setup_ui()
@@ -157,6 +166,12 @@ class FileExplorerWidget(QWidget):
         self.btn_upload.clicked.connect(self._upload_files_dialog)
         action_row.addWidget(self.btn_upload)
 
+        self.btn_upload_folder = QPushButton("📁 Upload Folder")
+        self.btn_upload_folder.setFixedHeight(30)
+        self.btn_upload_folder.setCursor(Qt.PointingHandCursor)
+        self.btn_upload_folder.clicked.connect(self._upload_folder_dialog)
+        action_row.addWidget(self.btn_upload_folder)
+
         self.btn_download = QPushButton("⬇️ Download Selected")
         self.btn_download.setFixedHeight(30)
         self.btn_download.setCursor(Qt.PointingHandCursor)
@@ -175,14 +190,29 @@ class FileExplorerWidget(QWidget):
         action_row.addWidget(self.btn_delete)
 
         action_row.addStretch(1)
-        lbl_drop = QLabel("💡 Tip: Drag & drop PC files anywhere here to upload into the active folder")
+        lbl_drop = QLabel("💡 Drag & drop files/folders here")
         lbl_drop.setStyleSheet("color: #64748B; font-size: 11px; border: none;")
         action_row.addWidget(lbl_drop)
+
+        self.btn_toggle_preview = QPushButton("🖼️ Preview")
+        self.btn_toggle_preview.setCheckable(True)
+        self.btn_toggle_preview.setChecked(True)
+        self.btn_toggle_preview.setFixedHeight(28)
+        self.btn_toggle_preview.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_preview.setStyleSheet(
+            "QPushButton { background: #1E2230; color: #CBD5E1; border: 1px solid #2E3446; border-radius: 5px; padding: 2px 10px; font-size: 11px; }"
+            "QPushButton:checked { background: #0369A144; color: #7DD3FC; border-color: #38BDF8; }"
+        )
+        self.btn_toggle_preview.toggled.connect(self._toggle_preview_pane)
+        action_row.addWidget(self.btn_toggle_preview)
         top_layout.addLayout(action_row)
 
         layout.addWidget(top_card)
 
-        # 2. File Table
+        # 2. File Table + Side Preview Splitter
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setStyleSheet("QSplitter::handle { background-color: #21242D; width: 3px; }")
+
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Name", "Size", "Modified", "Type"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -194,6 +224,10 @@ class FileExplorerWidget(QWidget):
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
         self.table.cellDoubleClicked.connect(self._on_row_double_clicked)
+        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+
+        self.shortcut_rename = QShortcut(QKeySequence(Qt.Key_F2), self.table, context=Qt.WidgetWithChildrenShortcut)
+        self.shortcut_rename.activated.connect(self._rename_selected)
 
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -209,7 +243,56 @@ class FileExplorerWidget(QWidget):
             "QHeaderView::section { background-color: #1B1E29; color: #94A3B8; font-weight: bold; "
             "border: none; border-bottom: 1px solid #2B303E; padding: 8px 10px; }"
         )
-        layout.addWidget(self.table, 1)
+        splitter.addWidget(self.table)
+
+        # Side Preview Panel
+        self.preview_panel = QFrame()
+        self.preview_panel.setMinimumWidth(240)
+        self.preview_panel.setStyleSheet("QFrame { background-color: #14161F; border: 1px solid #2B303E; border-radius: 8px; }")
+        prev_layout = QVBoxLayout(self.preview_panel)
+        prev_layout.setContentsMargins(12, 12, 12, 12)
+        prev_layout.setSpacing(10)
+
+        lbl_prev_hdr = QLabel("👁️ File Preview")
+        lbl_prev_hdr.setStyleSheet("color: #38BDF8; font-size: 12px; font-weight: bold; border: none;")
+        prev_layout.addWidget(lbl_prev_hdr)
+
+        self.lbl_preview_img = QLabel("Select an image or file\nto preview details")
+        self.lbl_preview_img.setAlignment(Qt.AlignCenter)
+        self.lbl_preview_img.setMinimumHeight(200)
+        self.lbl_preview_img.setWordWrap(True)
+        self.lbl_preview_img.setStyleSheet(
+            "QLabel { background-color: #0F1117; border: 1px dashed #282C37; border-radius: 6px; color: #64748B; font-size: 11px; padding: 8px; }"
+        )
+        prev_layout.addWidget(self.lbl_preview_img, 1)
+
+        self.lbl_preview_meta = QLabel("No file selected")
+        self.lbl_preview_meta.setWordWrap(True)
+        self.lbl_preview_meta.setStyleSheet("color: #94A3B8; font-size: 11px; border: none;")
+        prev_layout.addWidget(self.lbl_preview_meta)
+
+        prev_btn_row = QHBoxLayout()
+        prev_btn_row.setSpacing(6)
+        self.btn_preview_open = QPushButton("👁️ Open")
+        self.btn_preview_open.setFixedHeight(28)
+        self.btn_preview_open.setCursor(Qt.PointingHandCursor)
+        self.btn_preview_open.setVisible(False)
+        self.btn_preview_open.clicked.connect(self._open_current_preview)
+        prev_btn_row.addWidget(self.btn_preview_open)
+
+        self.btn_preview_copy = QPushButton("📋 Copy Image")
+        self.btn_preview_copy.setFixedHeight(28)
+        self.btn_preview_copy.setCursor(Qt.PointingHandCursor)
+        self.btn_preview_copy.setVisible(False)
+        self.btn_preview_copy.clicked.connect(self._copy_current_preview_image)
+        prev_btn_row.addWidget(self.btn_preview_copy)
+        prev_layout.addLayout(prev_btn_row)
+
+        splitter.addWidget(self.preview_panel)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([760, 280])
+        layout.addWidget(splitter, 1)
 
         # 3. Bottom Status & Progress Bar
         status_row = QHBoxLayout()
@@ -242,6 +325,7 @@ class FileExplorerWidget(QWidget):
             self.btn_refresh,
             self.btn_mkdir,
             self.btn_upload,
+            self.btn_upload_folder,
             self.btn_download,
             self.btn_delete,
             self.table,
@@ -254,6 +338,7 @@ class FileExplorerWidget(QWidget):
             self._entries = []
             self.table.setRowCount(0)
             self._needs_refresh = False
+            self._clear_preview("Connect and select a device")
             return
 
         self.lbl_device_hint.setText(f"Device: {serial}")
@@ -307,6 +392,7 @@ class FileExplorerWidget(QWidget):
 
         self._entries = entries
         self._render_entries()
+        self._clear_preview("Select an image or file\nto preview details")
 
     def _render_entries(self):
         query = self.filter_edit.text().strip().lower()
@@ -372,6 +458,13 @@ class FileExplorerWidget(QWidget):
         if files:
             self._start_transfer("upload", files, self.current_path)
 
+    def _upload_folder_dialog(self):
+        if not self.selected_serial:
+            return
+        folder = QFileDialog.getExistingDirectory(self, f"Select Folder to Upload to {self.current_path}")
+        if folder:
+            self._start_transfer("upload", [folder], self.current_path)
+
     def _download_selected(self):
         if not self.selected_serial:
             return
@@ -398,6 +491,137 @@ class FileExplorerWidget(QWidget):
             self.refresh()
         else:
             QMessageBox.warning(self, "Create Folder Failed", msg or "Could not create folder.")
+
+    def _rename_selected(self):
+        if not self.selected_serial:
+            return
+        selected = self._get_selected_entries()
+        if len(selected) != 1:
+            return
+        entry = selected[0]
+        old_name = entry["name"]
+        new_name, ok = QInputDialog.getText(self, "Rename", "Enter new name:", text=old_name)
+        if not ok:
+            return
+        clean = new_name.strip()
+        if not clean or clean == old_name or "/" in clean:
+            if "/" in clean:
+                QMessageBox.warning(self, "Invalid Name", "Name cannot contain '/' characters.")
+            return
+
+        parent = entry["path"].rsplit("/", 1)[0]
+        new_path = f"/{clean}" if not parent else f"{parent}/{clean}"
+        success, msg = self.adb.rename_remote_path(self.selected_serial, entry["path"], new_path)
+        if success:
+            self.status_message.emit(f"Renamed {old_name} -> {clean}")
+            self.refresh()
+        else:
+            QMessageBox.warning(self, "Rename Failed", msg or "Could not rename item.")
+
+    def _toggle_preview_pane(self, visible: bool):
+        self.preview_panel.setVisible(visible)
+        if visible:
+            self._on_selection_changed()
+
+    def _clear_preview(self, placeholder: str = "Select an image or file\nto preview details"):
+        self._active_preview_remote = ""
+        self._active_preview_entry = None
+        self._current_preview_local = None
+        self._current_preview_image = None
+        self.lbl_preview_img.setPixmap(QPixmap())
+        self.lbl_preview_img.setText(placeholder)
+        self.lbl_preview_meta.setText("")
+        self.btn_preview_open.setVisible(False)
+        self.btn_preview_copy.setVisible(False)
+
+    def _on_selection_changed(self):
+        if not hasattr(self, "preview_panel") or not self.preview_panel.isVisible():
+            return
+        selected = self._get_selected_entries()
+        if len(selected) != 1:
+            msg = f"{len(selected)} items selected" if len(selected) > 1 else "Select an image or file\nto preview details"
+            self._clear_preview(msg)
+            return
+
+        entry = selected[0]
+        self._active_preview_entry = entry
+        self._active_preview_remote = entry["path"]
+        self._current_preview_local = None
+        self._current_preview_image = None
+        self.btn_preview_copy.setVisible(False)
+
+        if entry["is_dir"]:
+            self.lbl_preview_img.setPixmap(QPixmap())
+            self.lbl_preview_img.setText("📁 Folder")
+            self.lbl_preview_meta.setText(f"Name: {entry['name']}\nModified: {entry.get('date', '')}\nDouble-click to open")
+            self.btn_preview_open.setVisible(False)
+            return
+
+        ext = Path(entry["name"]).suffix.lower()
+        size = entry.get("size", 0)
+        self.btn_preview_open.setVisible(True)
+
+        if ext in IMAGE_EXTENSIONS and size <= MAX_PREVIEW_BYTES and self.selected_serial:
+            self.lbl_preview_img.setPixmap(QPixmap())
+            self.lbl_preview_img.setText("⏳ Loading image preview...")
+            self.lbl_preview_meta.setText(f"Name: {entry['name']}\nSize: {_format_size(size)}\nModified: {entry.get('date', '')}")
+            worker = PreviewLoadWorker(self.adb, self.selected_serial, entry["path"], size=size, parent=self)
+            self._preview_worker = worker
+            worker.preview_ready.connect(self._on_preview_ready)
+            worker.finished.connect(lambda w=worker: self._on_preview_worker_done(w))
+            worker.start()
+        else:
+            note = "Image too large (>25 MB)" if ext in IMAGE_EXTENSIONS else f"Type: {ext or 'File'}"
+            self.lbl_preview_img.setPixmap(QPixmap())
+            self.lbl_preview_img.setText(f"📄 {entry['name']}")
+            self.lbl_preview_meta.setText(f"{note}\nSize: {_format_size(size)}\nModified: {entry.get('date', '')}")
+
+    def _on_preview_worker_done(self, worker: PreviewLoadWorker):
+        if self._preview_worker is worker:
+            self._preview_worker = None
+        worker.deleteLater()
+
+    def _on_preview_ready(self, remote_path: str, local_path: str, error_msg: str):
+        if remote_path != self._active_preview_remote or not self._active_preview_entry:
+            return
+        entry = self._active_preview_entry
+        if error_msg or not local_path or not Path(local_path).exists():
+            self.lbl_preview_img.setPixmap(QPixmap())
+            self.lbl_preview_img.setText(f"Preview unavailable\n{error_msg}")
+            return
+
+        img = QImage(local_path)
+        if img.isNull():
+            self.lbl_preview_img.setPixmap(QPixmap())
+            self.lbl_preview_img.setText("Could not decode image")
+            return
+
+        self._current_preview_local = Path(local_path)
+        self._current_preview_image = img
+        pix = QPixmap.fromImage(img)
+        target_w = max(180, self.lbl_preview_img.width() - 12)
+        target_h = max(180, self.lbl_preview_img.height() - 12)
+        scaled = pix.scaled(target_w, target_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.lbl_preview_img.setPixmap(scaled)
+        self.lbl_preview_meta.setText(
+            f"Name: {entry['name']}\nDimensions: {img.width()} × {img.height()} px\n"
+            f"Size: {_format_size(entry.get('size', 0))}\nModified: {entry.get('date', '')}"
+        )
+        self.btn_preview_copy.setVisible(True)
+
+    def _open_current_preview(self):
+        if self._current_preview_local and self._current_preview_local.exists():
+            try:
+                os.startfile(str(self._current_preview_local))
+            except Exception as e:
+                QMessageBox.warning(self, "Open Failed", str(e))
+        elif self._active_preview_entry and not self._active_preview_entry["is_dir"]:
+            self._preview_file(self._active_preview_entry)
+
+    def _copy_current_preview_image(self):
+        if self._current_preview_image and not self._current_preview_image.isNull():
+            QApplication.clipboard().setImage(self._current_preview_image)
+            self.status_message.emit("Copied preview image to clipboard.")
 
     def _delete_selected(self):
         if not self.selected_serial:
@@ -487,6 +711,9 @@ class FileExplorerWidget(QWidget):
         act_dl.triggered.connect(self._download_selected)
 
         if len(selected) == 1:
+            act_rename = menu.addAction("✏️ Rename (F2)")
+            act_rename.triggered.connect(self._rename_selected)
+
             act_copy = menu.addAction("📋 Copy Android Path")
             act_copy.triggered.connect(lambda: QApplication.clipboard().setText(selected[0]["path"]))
 
