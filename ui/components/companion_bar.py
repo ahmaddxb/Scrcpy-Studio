@@ -17,7 +17,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QBrush, QPen, QCursor, QIcon, QPixmap
+from PySide6.QtGui import QColor, QPainter, QBrush, QPen, QCursor, QIcon, QImage, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QWidget,
@@ -365,7 +365,7 @@ class CompanionToolBar(QWidget):
 
         # 3. Hardware / Audio / Capture (Power, Screenshot, Vol +, Vol -)
         self.btn_power = self._create_btn("⏻", "⏻ Power Button\nPress physical power button (Keyevent 26)", lambda: self._send_key(26, "Power Button"))
-        self.btn_screenshot = self._create_btn("📸", "📸 Screenshot\nCapture phone screenshot and save to Pictures folder", self._take_screenshot)
+        self.btn_screenshot = self._create_btn("📸", "📸 Screenshot\nCapture screenshot, copy to clipboard & save to Pictures", self._take_screenshot)
         self.btn_vol_up = self._create_btn("🔊", "🔊 Volume Up\nIncrease device volume (Keyevent 24)", lambda: self._send_key(24, "Volume Up"))
         self.btn_vol_down = self._create_btn("🔉", "🔉 Volume Down\nDecrease device volume (Keyevent 25)", lambda: self._send_key(25, "Volume Down"))
 
@@ -633,18 +633,26 @@ class CompanionToolBar(QWidget):
             self.action_triggered.emit(name, f"Sent keyevent {keycode} ({name}) to {self.serial}")
 
     def _take_screenshot(self):
+        png_bytes = self.adb.capture_screenshot_png(self.serial)
+        if not png_bytes:
+            self.action_triggered.emit("Screenshot", f"Failed to capture screenshot from {self.serial}")
+            return
+
         pics_dir = Path.home() / "Pictures" / "Scrcpy_Screenshots"
         pics_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = pics_dir / f"screenshot_{self.serial}_{timestamp}.png"
 
-        ok = self.adb.take_screenshot(self.serial, str(filepath))
-        if ok:
-            self.action_triggered.emit("Screenshot", f"Saved screenshot to {filepath}")
-            try:
-                os.startfile(str(filepath))
-            except Exception:
-                pass
+        try:
+            filepath.write_bytes(png_bytes)
+            img = QImage.fromData(png_bytes, "PNG")
+            if not img.isNull():
+                QApplication.clipboard().setImage(img)
+                self.action_triggered.emit("Screenshot", f"Copied to clipboard & saved to {filepath}")
+            else:
+                self.action_triggered.emit("Screenshot", f"Saved screenshot to {filepath}")
+        except Exception as e:
+            self.action_triggered.emit("Screenshot", f"Failed to save screenshot: {e}")
 
     def _pull_active_app(self):
         if self.on_pull_app:

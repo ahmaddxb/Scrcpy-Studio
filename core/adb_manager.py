@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -221,7 +222,7 @@ class AdbManager:
         """Switch USB device to TCP/IP mode on specified port."""
         code, out, err = self._run_cmd(["-s", serial, "tcpip", str(port)], timeout=8)
         msg = out if out else err
-        success = (code == 0) and ("restarting in tcpip" in msg.lower() or not msg)
+        success = (code == 0) and ("restarting in tcp" in msg.lower() or not msg)
         return success, msg
 
     def disconnect_wireless(self, ip_port: str = "") -> Tuple[bool, str]:
@@ -234,12 +235,20 @@ class AdbManager:
         return code == 0, msg
 
     def get_device_ip(self, serial: str) -> Optional[str]:
-        """Try to discover device Wi-Fi IP address via shell."""
+        """Try to discover device Wi-Fi or LAN IP address via shell."""
         code, out, _ = self._run_cmd(["-s", serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"], timeout=4)
         if code == 0 and out:
             match = re.search(r"inet\s+(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", out)
-            if match:
+            if match and match.group(1) != "127.0.0.1":
                 return match.group(1)
+
+        # Fallback: inspect routing table for Wi-Fi or Ethernet source IP
+        code, out, _ = self._run_cmd(["-s", serial, "shell", "ip", "route"], timeout=4)
+        if code == 0 and out:
+            for match in re.finditer(r"\bsrc\s+(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", out):
+                ip = match.group(1)
+                if ip != "127.0.0.1":
+                    return ip
         return None
 
     def send_keyevent(self, serial: str, keycode: int) -> bool:
@@ -391,8 +400,83 @@ class AdbManager:
         msg = out if out else err
         return code == 0, msg
 
-    def take_screenshot(self, serial: str, save_path: str) -> bool:
-        """Take screenshot and save to local PC path."""
+    def pull_file(self, serial: str, remote_path: str, local_dest: str) -> Tuple[bool, str]:
+        """Pull file/folder from device storage to local PC path."""
+        code, out, err = self._run_cmd(["-s", serial, "pull", remote_path, local_dest], timeout=120)
+        msg = out if out else err
+        return code == 0, msg
+
+    @staticmethod
+    def _sh_quote(path: str) -> str:
+        """POSIX single-quote escaping for remote Android shell paths."""
+        return "'" + path.replace("'", "'\"'\"'") + "'"
+
+    def list_remote_dir(self, serial: str, remote_path: str = "/sdcard") -> Tuple[bool, List[Dict], str]:
+        """List files and subdirectories in remote_path using `adb shell ls -la`."""
+        clean_base = remote_path.strip() or "/sdcard"
+        list_target = clean_base if clean_base == "/" else clean_base.rstrip("/") + "/"
+        code, out, err = self._run_cmd(["-s", serial, "shell", f"ls -la {self._sh_quote(list_target)}"], timeout=10)
+        if code != 0 and not out:
+            return False, [], err or "Failed to list directory"
+
+        entries: List[Dict] = []
+        pattern = re.compile(
+            r"^([dlcbps-])([rwxstST-]{9})\S*\s+\d+\s+\S+\s+\S+\s+(\d+(?:,\s*\d+)?)\s+"
+            r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}|[A-Z][a-z]{2}\s+\d+\s+[\d:]+)\s+(.+)$"
+        )
+        norm_base = "/" if clean_base == "/" else clean_base.rstrip("/")
+
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("total "):
+                continue
+            m = pattern.match(line)
+            if not m:
+                continue
+            ftype, _, size_str, date_str, raw_name = m.groups()
+            is_link = ftype == "l"
+            name = raw_name.split(" -> ", 1)[0] if (is_link and " -> " in raw_name) else raw_name
+            if name in (".", "..", ""):
+                continue
+            is_dir = ftype in ("d", "l")
+            try:
+                size_val = int(size_str) if not is_dir else 0
+            except ValueError:
+                size_val = 0
+            full_path = f"/{name}" if norm_base == "/" else f"{norm_base}/{name}"
+            entries.append(
+                {
+                    "name": name,
+                    "is_dir": is_dir,
+                    "is_link": is_link,
+                    "size": size_val,
+                    "date": date_str.strip(),
+                    "path": full_path,
+                }
+            )
+
+        if not entries and err and ("no such file" in err.lower() or "permission denied" in err.lower() or "not a directory" in err.lower()):
+            return False, [], err
+
+        entries.sort(key=lambda e: (0 if e["is_dir"] else 1, e["name"].lower()))
+        return True, entries, ""
+
+    def delete_remote_path(self, serial: str, remote_path: str) -> Tuple[bool, str]:
+        """Delete a file or directory on the Android device."""
+        if not remote_path or remote_path.strip() in ("/", "/sdcard", "/storage", "/storage/emulated", "/storage/emulated/0"):
+            return False, "Refusing to delete protected root directory."
+        code, out, err = self._run_cmd(["-s", serial, "shell", f"rm -rf {self._sh_quote(remote_path)}"], timeout=30)
+        msg = out if out else err
+        return code == 0, msg
+
+    def create_remote_dir(self, serial: str, remote_path: str) -> Tuple[bool, str]:
+        """Create a directory on the Android device."""
+        code, out, err = self._run_cmd(["-s", serial, "shell", f"mkdir -p {self._sh_quote(remote_path)}"], timeout=10)
+        msg = out if out else err
+        return code == 0, msg
+
+    def capture_screenshot_png(self, serial: str) -> Optional[bytes]:
+        """Capture device screen as raw PNG bytes via `adb exec-out screencap -p`."""
         try:
             cmd = [self.adb_bin, "-s", serial, "exec-out", "screencap", "-p"]
             startupinfo = None
@@ -403,17 +487,30 @@ class AdbManager:
                 startupinfo.wShowWindow = 0
                 creationflags = subprocess.CREATE_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10,
+                startupinfo=startupinfo,
+                creationflags=creationflags,
+            )
+            if proc.returncode == 0 and proc.stdout and proc.stdout.startswith(b"\x89PNG"):
+                return proc.stdout
+            return None
+        except Exception:
+            return None
+
+    def take_screenshot(self, serial: str, save_path: str) -> bool:
+        """Take screenshot and save to local PC path."""
+        png_bytes = self.capture_screenshot_png(serial)
+        if not png_bytes:
+            return False
+        try:
             with open(save_path, "wb") as f:
-                proc = subprocess.run(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=f,
-                    stderr=subprocess.PIPE,
-                    timeout=10,
-                    startupinfo=startupinfo,
-                    creationflags=creationflags
-                )
-            return proc.returncode == 0
+                f.write(png_bytes)
+            return True
         except Exception:
             return False
 
@@ -605,3 +702,64 @@ class AdbAppListWorker(QThread):
             self.packages_loaded.emit(self.serial, packages)
         except Exception as e:
             self.error_occurred.emit(self.serial, str(e))
+
+
+class EnableTcpipWorker(QThread):
+    """Background worker to enable ADB TCP/IP on a USB device and auto-connect wirelessly."""
+
+    finished_result = Signal(str, bool, str, str)  # (usb_serial, success, endpoint, message)
+
+    def __init__(self, adb: AdbManager, serial: str, port: int = 5555, parent=None):
+        super().__init__(parent)
+        self.adb = adb
+        self.serial = serial
+        self.port = port
+
+    def run(self):
+        try:
+            ip = self.adb.get_device_ip(self.serial)
+            ok, tcp_msg = self.adb.enable_tcpip(self.serial, self.port)
+            if not ok:
+                self.finished_result.emit(
+                    self.serial,
+                    False,
+                    "",
+                    f"Failed to enable TCP/IP {self.port}: {tcp_msg or 'Unknown error'}",
+                )
+                return
+
+            time.sleep(1.2)
+
+            if not ip:
+                ip = self.adb.get_device_ip(self.serial)
+
+            if ip:
+                endpoint = f"{ip}:{self.port}"
+                conn_ok, conn_msg = self.adb.connect_wireless(endpoint)
+                if not conn_ok:
+                    time.sleep(1.0)
+                    conn_ok, conn_msg = self.adb.connect_wireless(endpoint)
+
+                if conn_ok:
+                    self.finished_result.emit(
+                        self.serial,
+                        True,
+                        endpoint,
+                        f"Connected wirelessly to {endpoint} — you can unplug USB now.",
+                    )
+                else:
+                    self.finished_result.emit(
+                        self.serial,
+                        False,
+                        "",
+                        f"TCP/IP port {self.port} enabled, but auto-connect to {endpoint} failed: {conn_msg}",
+                    )
+            else:
+                self.finished_result.emit(
+                    self.serial,
+                    False,
+                    "",
+                    f"TCP/IP port {self.port} enabled, but could not detect device IP. Connect manually to <phone-ip>:{self.port}.",
+                )
+        except Exception as e:
+            self.finished_result.emit(self.serial, False, "", f"Failed to enable wireless ADB: {e}")

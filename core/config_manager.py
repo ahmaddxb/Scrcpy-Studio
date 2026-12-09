@@ -8,10 +8,41 @@ from typing import Any, Dict, List, Optional
 
 
 def get_project_root() -> Path:
-    """Return project directory where executable or script lives (for user config and data)."""
+    """Return project directory where executable or script lives (for bundled read-only resources)."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent.resolve()
     return Path(__file__).parent.parent.resolve()
+
+
+def _is_dir_writable(path: Path) -> bool:
+    """Return True if path (or its nearest existing ancestor) allows creating files."""
+    check_dir = path
+    while not check_dir.exists() and check_dir != check_dir.parent:
+        check_dir = check_dir.parent
+    if not check_dir.exists() or not check_dir.is_dir():
+        return False
+    probe = check_dir / f".scrcpy_studio_write_test_{os.getpid()}.tmp"
+    try:
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def get_data_dir() -> Path:
+    """Return writable directory for user config, cached icons, and user-updated binaries."""
+    root = get_project_root()
+    if not getattr(sys, "frozen", False) or _is_dir_writable(root):
+        return root
+
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        data_dir = Path(local_app_data) / "Scrcpy Studio"
+    else:
+        data_dir = Path.home() / ".scrcpy_studio"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir
 
 
 def get_bundle_dir() -> Path:
@@ -30,12 +61,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "pinned_devices": [],
     "device_order": [],
     "main_window_width": 1380,
-    "main_window_height": 880,
+    "main_window_height": 900,
+    "main_window_x": None,
+    "main_window_y": None,
     "main_window_maximized": False,
     "close_to_tray": True,
     "start_minimized": False,
     "enable_companion_toolbar": True,
     "notifications_enabled": True,
+    "tray_notifications_enabled": False,
     "auto_reconnect_pinned": False,
     "smart_screen_awake": False,
     "shortcuts": {
@@ -164,7 +198,7 @@ class ConfigManager:
     """Manages application configuration, presets, and path resolution."""
 
     def __init__(self, config_file: str = "config.json"):
-        self.config_path = get_project_root() / config_file
+        self.config_path = get_data_dir() / config_file
         self.data: Dict[str, Any] = {}
         self.load()
 
@@ -679,23 +713,48 @@ class ConfigManager:
         return (bin_dir / "scrcpy.exe").exists() and (bin_dir / "adb.exe").exists()
 
     def get_scrcpy_bin_dir(self) -> Path:
+        project_root = get_project_root()
+        data_dir = get_data_dir()
+        user_scrcpy_dir = data_dir / "scrcpy"
+        bundled_scrcpy_dir = project_root / "scrcpy"
+
         custom_path = self.data.get("scrcpy_path", "")
         if custom_path and Path(custom_path).exists() and (Path(custom_path) / "scrcpy.exe").exists():
+            custom_resolved = Path(custom_path).resolve()
+            # Prefer user-updated scrcpy in data_dir over the read-only default bundled copy
+            if (
+                custom_resolved == bundled_scrcpy_dir.resolve()
+                and user_scrcpy_dir.resolve() != bundled_scrcpy_dir.resolve()
+                and (user_scrcpy_dir / "scrcpy.exe").exists()
+            ):
+                return user_scrcpy_dir
             return Path(custom_path)
 
-        # 1. Look for scrcpy folder next to executable or project root
-        project_root = get_project_root()
-        scrcpy_dir = project_root / "scrcpy"
-        if scrcpy_dir.exists() and (scrcpy_dir / "scrcpy.exe").exists():
-            return scrcpy_dir
+        # 1. Prefer user-local scrcpy folder (e.g. %LOCALAPPDATA%\Scrcpy Studio\scrcpy)
+        if user_scrcpy_dir.exists() and (user_scrcpy_dir / "scrcpy.exe").exists():
+            return user_scrcpy_dir
 
-        # 2. Look for any bundled scrcpy-win64-* directory
+        # 2. Look for bundled scrcpy folder next to executable or project root
+        if bundled_scrcpy_dir.exists() and (bundled_scrcpy_dir / "scrcpy.exe").exists():
+            return bundled_scrcpy_dir
+
+        # 3. Look for any bundled scrcpy-win64-* directory
         candidates = sorted(project_root.glob("scrcpy-win64-*"), reverse=True)
         if candidates and candidates[0].is_dir() and (candidates[0] / "scrcpy.exe").exists():
             return candidates[0]
 
         # Default destination for downloads
-        return project_root / "scrcpy"
+        return user_scrcpy_dir
+
+    def get_writable_scrcpy_dir(self) -> Path:
+        """Return a writable target directory for Scrcpy binary downloads/updates."""
+        project_root = get_project_root()
+        if _is_dir_writable(project_root):
+            current = self.get_scrcpy_bin_dir()
+            if _is_dir_writable(current):
+                return current
+            return project_root / "scrcpy"
+        return get_data_dir() / "scrcpy"
 
     _cached_scrcpy_version: Optional[str] = None
 

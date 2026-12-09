@@ -93,6 +93,12 @@ class SettingsPanel(QWidget):
         self.chk_notifications.toggled.connect(self._on_setting_changed)
         w_layout.addWidget(self.chk_notifications)
 
+        # Tray / Background Notifications
+        self.chk_tray_notifications = QCheckBox("💬 Show Windows notification when minimized or running in system tray")
+        self.chk_tray_notifications.setStyleSheet("font-size: 13px; font-weight: 500; color: #F1F5F9;")
+        self.chk_tray_notifications.toggled.connect(self._on_setting_changed)
+        w_layout.addWidget(self.chk_tray_notifications)
+
         layout.addWidget(grp_windows)
 
         # --- SECTION 2: DEVICE DISCOVERY & AUTOMATION ---
@@ -303,6 +309,7 @@ class SettingsPanel(QWidget):
             self.chk_close_to_tray.setChecked(self.config.get("close_to_tray", True))
             self.chk_companion_toolbar.setChecked(self.config.get("enable_companion_toolbar", True))
             self.chk_notifications.setChecked(self.config.get("notifications_enabled", True))
+            self.chk_tray_notifications.setChecked(self.config.get("tray_notifications_enabled", False))
 
             # 2. Devices & Automation
             self.chk_auto_reconnect.setChecked(self.config.get("auto_reconnect_pinned", True))
@@ -364,6 +371,7 @@ class SettingsPanel(QWidget):
         self.config.set("close_to_tray", self.chk_close_to_tray.isChecked())
         self.config.set("enable_companion_toolbar", self.chk_companion_toolbar.isChecked())
         self.config.set("notifications_enabled", self.chk_notifications.isChecked())
+        self.config.set("tray_notifications_enabled", self.chk_tray_notifications.isChecked())
         self.config.set("auto_reconnect_pinned", self.chk_auto_reconnect.isChecked())
         self.config.set("smart_screen_awake", self.chk_screen_awake_safety.isChecked())
         self.config.set("default_record_dir", self.edit_record_dir.text().strip())

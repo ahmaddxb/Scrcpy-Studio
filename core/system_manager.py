@@ -4,7 +4,7 @@ import winreg
 from pathlib import Path
 from typing import Any, Dict
 
-from core.config_manager import get_project_root
+from core.config_manager import get_data_dir, get_project_root
 
 REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "ScrcpyStudio"
@@ -60,7 +60,7 @@ class SystemManager:
     @staticmethod
     def get_icon_cache_stats() -> Dict[str, Any]:
         """Return icon count and total disk usage in MB."""
-        icons_dir = get_project_root() / "data" / "icons"
+        icons_dir = get_data_dir() / "data" / "icons"
         if not icons_dir.exists():
             return {"count": 0, "size_mb": 0.0}
 
@@ -76,7 +76,7 @@ class SystemManager:
     @staticmethod
     def clear_icon_cache() -> int:
         """Clear all cached PNG/ICO files in data/icons/."""
-        icons_dir = get_project_root() / "data" / "icons"
+        icons_dir = get_data_dir() / "data" / "icons"
         if not icons_dir.exists():
             return 0
 

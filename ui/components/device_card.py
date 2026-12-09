@@ -21,12 +21,14 @@ class DeviceCard(QFrame):
     otg_requested = Signal(str)  # serial
     stop_requested = Signal(str)  # serial
     disconnect_requested = Signal(str)  # serial
+    tcpip_requested = Signal(str)  # serial (enable TCP/IP 5555 & auto-connect)
     remove_requested = Signal(str)  # serial (unpins and removes from list)
     connect_requested = Signal(str)  # serial (for offline pinned devices)
     pin_toggled = Signal(str, bool)  # serial, is_pinned
     profile_requested = Signal(str)  # serial
     move_up_requested = Signal(str)  # serial
     move_down_requested = Signal(str)  # serial
+    screen_timeout_requested = Signal(str, int)  # serial, timeout_ms
 
     def __init__(
         self,
@@ -159,7 +161,10 @@ class DeviceCard(QFrame):
         self.serial_label.setStyleSheet("color: #64748B; font-size: 11px; font-family: monospace;")
         mid_row.addWidget(self.serial_label, 1)
 
-        self.timeout_label = QLabel()
+        self.timeout_label = QPushButton()
+        self.timeout_label.setCursor(Qt.PointingHandCursor)
+        self.timeout_label.setFlat(True)
+        self.timeout_label.clicked.connect(self._show_timeout_menu)
         mid_row.addWidget(self.timeout_label)
 
         self.bat_label = QLabel()
@@ -200,6 +205,19 @@ class DeviceCard(QFrame):
         self.btn_card_disc.setVisible(is_wireless and not self.is_offline)
         self.btn_row.addWidget(self.btn_card_disc)
 
+        # Enable TCP/IP 5555 & Auto-Connect button (USB devices only)
+        self.btn_tcpip = QPushButton("📡 TCP 5555")
+        self.btn_tcpip.setFixedHeight(28)
+        self.btn_tcpip.setToolTip("Enable wireless ADB on port 5555 and auto-connect over Wi-Fi")
+        self.btn_tcpip.setStyleSheet(
+            "QPushButton { font-size: 11px; padding: 4px 8px; color: #38BDF8; border: 1px solid #38BDF866; background: #38BDF818; border-radius: 4px; }"
+            "QPushButton:hover { background: #38BDF830; border-color: #38BDF8; }"
+            "QPushButton:disabled { color: #64748B; border-color: #282C37; background: transparent; }"
+        )
+        self.btn_tcpip.clicked.connect(lambda: self.tcpip_requested.emit(self.device.serial))
+        self.btn_tcpip.setVisible((not is_wireless) and (not self.is_offline) and (self.device.state == "device"))
+        self.btn_row.addWidget(self.btn_tcpip)
+
         # Stop Session button
         self.btn_stop = QPushButton("⏹ Stop Mirroring")
         self.btn_stop.setObjectName("stopBtn")
@@ -213,6 +231,44 @@ class DeviceCard(QFrame):
         self.btn_row.addWidget(self.unauth_label)
 
         main_layout.addLayout(self.btn_row)
+
+    def _show_timeout_menu(self):
+        """Show a dropdown menu of selectable Android screen timeouts."""
+        if self.is_offline or self.device.state != "device":
+            return
+
+        presets = [
+            ("15 seconds", 15000),
+            ("30 seconds", 30000),
+            ("1 minute", 60000),
+            ("2 minutes", 120000),
+            ("5 minutes", 300000),
+            ("10 minutes", 600000),
+            ("30 minutes", 1800000),
+            None,
+            ("24 hours (Keep Awake)", 86400000),
+        ]
+
+        current_ms = getattr(self.device, "screen_off_timeout", None)
+        menu = QMenu(self)
+        for item in presets:
+            if item is None:
+                menu.addSeparator()
+                continue
+            label, ms = item
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            if current_ms == ms:
+                act.setChecked(True)
+            act.triggered.connect(lambda checked=False, val=ms: self._on_timeout_selected(val))
+
+        menu.exec(self.timeout_label.mapToGlobal(self.timeout_label.rect().bottomLeft()))
+
+    def _on_timeout_selected(self, timeout_ms: int):
+        """Emit timeout selection and optimistically refresh the badge."""
+        self.device.screen_off_timeout = timeout_ms
+        self.update_state(self.is_active, self.is_running, self.is_pinned, self.is_offline)
+        self.screen_timeout_requested.emit(self.device.serial, timeout_ms)
 
     def _toggle_pin(self):
         self.is_pinned = not self.is_pinned
@@ -273,6 +329,9 @@ class DeviceCard(QFrame):
         elif self.is_offline:
             act_rec = menu.addAction("⚡ Reconnect Device")
             act_rec.triggered.connect(lambda: self.connect_requested.emit(self.device.serial))
+        elif self.device.state == "device":
+            act_tcp = menu.addAction("📡 Enable Wireless (TCP 5555)")
+            act_tcp.triggered.connect(lambda: self.tcpip_requested.emit(self.device.serial))
 
         act_rem = menu.addAction("✕ Remove Device from Sidebar")
         act_rem.triggered.connect(lambda: self.remove_requested.emit(self.device.serial))
@@ -291,6 +350,12 @@ class DeviceCard(QFrame):
             self.btn_move_up.setEnabled(can_move_up)
         if hasattr(self, "btn_move_down"):
             self.btn_move_down.setEnabled(can_move_down)
+
+    def set_tcpip_busy(self, busy: bool):
+        """Show busy state while enabling TCP/IP 5555 and auto-connecting wirelessly."""
+        if hasattr(self, "btn_tcpip"):
+            self.btn_tcpip.setEnabled(not busy)
+            self.btn_tcpip.setText("⏳ Enabling..." if busy else "📡 TCP 5555")
 
     def set_running(self, running: bool):
         self.is_running = running
@@ -364,8 +429,12 @@ class DeviceCard(QFrame):
                 t_str = f"⏱️ {s}s"
                 t_color = "#F59E0B" if s <= 30 else "#94A3B8"
             self.timeout_label.setText(t_str)
-            self.timeout_label.setToolTip(f"Screen sleep timeout: {ms // 1000}s ({ms} ms)")
-            self.timeout_label.setStyleSheet(f"color: {t_color}; font-size: 11px; font-weight: 500;")
+            self.timeout_label.setToolTip(f"Screen sleep timeout: {ms // 1000}s ({ms} ms) — Click to change")
+            self.timeout_label.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 4px; "
+                f"color: {t_color}; font-size: 11px; font-weight: 500; padding: 1px 4px; }}"
+                "QPushButton:hover { background: #282C37; border-color: #3B82F666; }"
+            )
             self.timeout_label.setVisible(True)
         else:
             self.timeout_label.setVisible(False)
@@ -383,8 +452,11 @@ class DeviceCard(QFrame):
 
         # 3. Toggle button visibility based on device state
         show_disconnect = is_wireless and not self.is_offline
+        show_tcpip = (not is_wireless) and (not self.is_offline) and (self.device.state == "device")
         self.btn_close.setVisible(True)
         self.btn_card_disc.setVisible(show_disconnect)
+        if hasattr(self, "btn_tcpip"):
+            self.btn_tcpip.setVisible(show_tcpip)
 
         if self.is_offline:
             self.btn_reconnect.setVisible(True)

@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QByteArray, QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -168,6 +169,7 @@ class QuickActionBar(QFrame):
         # Row 2: Hardware & Utilities (Power, Screenshot, Vol +, Vol -)
         self.btn_power = self._create_btn("⏻ Power", lambda: self._send_key(26, "Power Button"))
         self.btn_screenshot = self._create_btn("📸 Screenshot", self._take_screenshot)
+        self.btn_screenshot.setToolTip("Capture screenshot, copy to clipboard, and save to Pictures")
         self.btn_vol_up = self._create_btn("🔊 Vol +", lambda: self._send_key(24, "Volume Up"))
         self.btn_vol_down = self._create_btn("🔉 Vol -", lambda: self._send_key(25, "Volume Down"))
 
@@ -254,20 +256,26 @@ class QuickActionBar(QFrame):
         if not self.selected_serial:
             return
 
+        png_bytes = self.adb.capture_screenshot_png(self.selected_serial)
+        if not png_bytes:
+            self.action_triggered.emit("Screenshot", f"Failed to capture screenshot from {self.selected_serial}")
+            return
+
         pics_dir = Path.home() / "Pictures" / "Scrcpy_Screenshots"
         pics_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = pics_dir / f"screenshot_{self.selected_serial}_{timestamp}.png"
 
-        ok = self.adb.take_screenshot(self.selected_serial, str(filepath))
-        if ok:
-            self.action_triggered.emit("Screenshot", f"Saved screenshot to {filepath}")
-            try:
-                os.startfile(str(filepath))
-            except Exception:
-                pass
-        else:
-            self.action_triggered.emit("Screenshot", f"Failed to capture screenshot from {self.selected_serial}")
+        try:
+            filepath.write_bytes(png_bytes)
+            img = QImage.fromData(png_bytes, "PNG")
+            if not img.isNull():
+                QApplication.clipboard().setImage(img)
+                self.action_triggered.emit("Screenshot", f"Copied to clipboard & saved to {filepath}")
+            else:
+                self.action_triggered.emit("Screenshot", f"Saved screenshot to {filepath}")
+        except Exception as e:
+            self.action_triggered.emit("Screenshot", f"Failed to save screenshot: {e}")
 
     def _restart_adb(self):
         ok, msg = self.adb.restart_server()

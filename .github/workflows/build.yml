@@ -70,6 +70,60 @@ jobs:
           Write-Host "Built standalone single-file EXE:"
           Get-ChildItem -Path "dist"
 
+      - name: Download Latest Official Scrcpy Runtime
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          try {
+              $headers = @{ "User-Agent" = "Scrcpy-Studio-CI"; "Accept" = "application/vnd.github.v3+json" }
+              if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $($env:GH_TOKEN)" }
+              $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest" -Headers $headers
+              $asset = $release.assets | Where-Object { $_.name -like "scrcpy-win64-*.zip" } | Select-Object -First 1
+              if ($asset) {
+                  $zipPath = Join-Path $env:RUNNER_TEMP $asset.name
+                  $extractDir = Join-Path $env:RUNNER_TEMP "scrcpy_extract"
+                  Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
+                  Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+                  $scrcpyExe = Get-ChildItem -Path $extractDir -Recurse -Filter "scrcpy.exe" | Select-Object -First 1
+                  if ($scrcpyExe) {
+                      New-Item -ItemType Directory -Path "scrcpy" -Force | Out-Null
+                      Copy-Item -Path (Join-Path $scrcpyExe.DirectoryName "*") -Destination "scrcpy" -Recurse -Force
+                      Write-Host "Bundled official scrcpy runtime: $($release.tag_name)"
+                  }
+              }
+          } catch {
+              Write-Warning "Could not download official scrcpy runtime in CI: $_"
+          }
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+        run: |
+          $ver = if ($env:GITHUB_REF -like "refs/tags/*") {
+              $env:GITHUB_REF -replace "refs/tags/", ""
+          } elseif ($env:INPUT_TAG) {
+              $env:INPUT_TAG
+          } else {
+              "v1.0.0"
+          }
+          $cleanVer = $ver -replace '^[vV]', ''
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+              choco install innosetup -y
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+
+          & $iscc "/DMyAppVersion=$cleanVer" "/DSourceExe=..\dist\ScrcpyStudio-$ver.exe" "/DScrcpyDir=..\scrcpy" "/DOutputDir=..\dist" "/DOutputBaseFilename=ScrcpyStudio-Setup-$ver" "installer\ScrcpyStudio.iss"
+
+          Write-Host "Built Windows Installer:"
+          Get-ChildItem -Path "dist"
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name != '')
         uses: softprops/action-gh-release@v2

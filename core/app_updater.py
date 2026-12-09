@@ -13,7 +13,9 @@ from typing import Dict, Optional, Tuple
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-APP_VERSION = "v1.0.14"
+from core.config_manager import _is_dir_writable
+
+APP_VERSION = "v1.0.15"
 GITHUB_STUDIO_API = "https://api.github.com/repos/ahmaddxb/Scrcpy-Studio/releases/latest"
 
 
@@ -67,10 +69,12 @@ class AppUpdateChecker(QThread):
                 body = data.get("body", "")
                 assets = data.get("assets", [])
 
-                # Look for Windows release asset (.zip or .exe)
+                # Look for Windows portable release asset (.zip or .exe), skipping installer binaries
                 target_asset = None
                 for asset in assets:
                     name = asset.get("name", "").lower()
+                    if "setup" in name or "installer" in name:
+                        continue
                     if ("scrcpy-studio" in name or "scrcpystudio" in name) and (name.endswith(".zip") or name.endswith(".exe")):
                         target_asset = asset
                         break
@@ -218,11 +222,15 @@ def apply_update_and_restart(updater_script_path: str):
             if k.startswith("_PYI") or k == "_MEIPASS2":
                 os.environ.pop(k, None)
 
+        # Request elevation when updating a protected install directory (e.g. Program Files)
+        target_dir = get_current_executable_path().parent
+        verb = "open" if _is_dir_writable(target_dir) else "runas"
+
         # ShellExecuteW launches PowerShell with -ExecutionPolicy Bypass -WindowStyle Hidden
         # PowerShell's Start-Process initializes full Windows desktop parent context for PyInstaller bootloader.
         res = ctypes.windll.shell32.ShellExecuteW(
             None,
-            "open",
+            verb,
             "powershell.exe",
             f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{updater_script_path}"',
             None,

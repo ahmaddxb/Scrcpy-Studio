@@ -26,7 +26,7 @@
 * **Natural Win32 Z-Order**: Bound via `GWLP_HWNDPARENT` so the toolbar naturally matches Scrcpy's exact Z-order and never hovers over other desktop applications.
 * **High-DPI Vector Navigation Icons**: Crisp SVG icons for **Recents** (`lsicon:menu-endways-filled`), **Home** (`akar-icons:square`), and **Back** (`akar-icons:chevron-left`).
 * **Smooth Fade-In Tooltips**: 1.0s hover delay with smooth cubic opacity fade-in transition next to each button.
-* **1-Click Controls**: Screen on/off, unlock, wake, power, screenshots, volume, app pull, and collapsible handle.
+* **1-Click Controls**: Screen on/off, unlock, wake, power, instant clipboard screenshots, volume, app pull, and collapsible handle.
 
 ### ⭐ 4. Favorite Apps Dock & Live Icon Extraction
 * **Authentic App Logos**: Dual-engine extractor pulls launcher icons directly from device APKs via ADB (`exec-out unzip`) with HD Google Play Store metadata fallback.
@@ -41,6 +41,7 @@
 * **Real Network Interface Inspection**: Accurately differentiates between **`🌐 LAN`** (Wired Ethernet `eth0`, e.g. Android TV), **`📶 WiFi`** (`wlan0`), and **`🔌 USB`**, including Android 11+ mDNS TLS wireless debugging.
 * **Hardware Serial Profile Persistence**: All custom settings, presets, and friendly aliases are strictly tied to permanent hardware serials (`ro.serialno`), preventing lost configurations across IP/port changes.
 * **Subnet & mDNS Network Scanner**: High-speed parallel Wi-Fi discovery across 254 subnet IPs in < 1.5 seconds.
+* **1-Click USB to Wireless (`📡 TCP 5555`)**: Switch any USB-connected device to wireless ADB port `5555` and auto-connect over Wi-Fi/LAN in one click so you can unplug USB immediately.
 * **Persistent Pinned Devices**: Pin frequently used USB/Wi-Fi/LAN devices with configurable auto-reconnect on startup and permanent offline badge memory.
 
 ### ↕️ 7. Dynamic Device Cards Ordering & Reordering
@@ -49,13 +50,14 @@
 * **Permanent Hardware Serial Ordering**: Custom order is stored in `config.json` under `device_order` prioritizing permanent hardware serials (`ro.serialno`), ensuring devices retain their user-configured order across wireless IP and port changes.
 * **Automatic Pinned Synchronization**: Relative order of pinned devices automatically stays in lockstep with the custom device ordering.
 
-### 📐 8. Spacious Geometry & Window Size Memory
-* **Generous Default Dimensions**: Default launch size expanded from `1220×820` to `1380×880` with automatic screen boundary safety clamping for high-DPI scaling and compact laptop displays.
+### 📐 8. Spacious Geometry & Window Size/Position Memory
+* **Generous Default Dimensions**: Default launch size set to `1380×900` with automatic screen boundary safety clamping for high-DPI scaling and compact laptop displays.
 * **Uncramped Device Scroll Area**: Maximum scroll height expanded from 360px to 520px, displaying up to 4 devices simultaneously with zero unnecessary vertical scrollbars.
-* **Window State Persistence**: Automatically records user-resized window width, height, and maximized state across sessions in `config.json` and restores them seamlessly upon restart.
+* **Window State & Position Persistence**: Automatically records user-resized window width, height, `(x, y)` screen position (validated across multi-monitor setups), and maximized state in `config.json` with debounced saving and restores them upon restart.
 
-### 🔔 9. Windows System Tray & Desktop Shortcuts
-* **Taskbar System Tray (`QSystemTrayIcon`)**: Minimizes to tray on close/minimize with background execution.
+### 🔔 9. Windows System Tray, Single-Instance Guard & Desktop Shortcuts
+* **Single-Instance App Guard**: Launching Scrcpy Studio while already running in the tray or desktop automatically focuses and restores the existing window instead of opening duplicate instances.
+* **Taskbar System Tray (`QSystemTrayIcon`)**: Minimizes to tray on close/minimize with background execution and independent `tray_notifications_enabled` toggle in Settings.
 * **Simplified Tray Header & Quick Migration**: Displays clean device status (e.g. `📱 Samsung S25 Ultra`) with instant 1-click **`🔀 Move to PC (Active App)`** and screen mirroring.
 * **Tray Quick-Launch**: Right-click the system tray icon to 1-click launch favorite apps directly into standalone virtual display windows without opening the main window.
 * **1-Click Desktop Shortcuts (`.lnk`)**: Automatically converts app logos to `.ico` and creates desktop shortcuts on your Windows desktop.
@@ -74,10 +76,15 @@
 * **Scrcpy Binary Downloader**: Automatically checks for official [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 64-bit Windows releases and extracts runtime binaries directly to `scrcpy/` with zero manual setup.
 * **Zero-Restart Scrcpy Upgrades & Seamless Reconnection**: Releases Windows file locks during runtime binary replacement by terminating background processes, instantly snapshots and re-establishes severed wireless ADB TCP links post-deployment, and refreshes child widgets with 0 required app restarts.
 
-### 🔋 12. Screen Timeout Safety & Flicker-Free Architecture
-* **24-Hour Timeout Boost**: Automatically extends phone screen timeout during mirroring sessions to prevent unwanted sleep.
-* **Multi-Session Reference Counting**: Tracks all open virtual displays and safely restores your phone's original timeout when the last session closes.
+### 🔋 12. Screen Timeout Safety, Clipboard Screenshots & Flicker-Free Architecture
+* **Clickable Screen Timeout Selector (`⏱️`)**: Click the timeout badge on any device card to switch Android's screen sleep timeout (`15s`, `30s`, `1m`, `2m`, `5m`, `10m`, `30m`, or `24h Keep Awake`) on the fly.
+* **24-Hour Timeout Boost**: Automatically extends phone screen timeout during mirroring sessions to prevent unwanted sleep and restores your original timeout when the last session closes.
+* **1-Click Clipboard Screenshots**: Capturing a screenshot from Quick Actions or the Companion Toolbar copies the PNG straight to the Windows clipboard and saves a copy to `Pictures\Scrcpy_Screenshots`.
 * **Flicker-Free Windows Subprocess Engine**: Uses `DETACHED_PROCESS` and asynchronous Qt worker threads to eliminate pseudo-console flashes and maintain 60 FPS smooth GUI performance.
+
+### 📂 13. Two-Way Android File Explorer (`📂 Files` Tab)
+* **Integrated Storage Browser**: Navigate `/sdcard`, `Download`, `DCIM/Camera`, `Pictures`, `Documents`, and `Music` with an editable path bar, live folder filter, and folder creation.
+* **Drag-and-Drop & Batch Transfers**: Drag files from Windows Explorer directly onto the tab to upload, batch-download selected files/folders with a live progress bar, delete items, or double-click any file to preview/open it on PC.
 
 ---
 
@@ -108,6 +115,19 @@ python scripts/build_exe.py
 ```
 *Outputs a standalone **`dist/ScrcpyStudio.exe`** ready to run anywhere without Python installed.*
 
+### 4. Build Windows Installer (Inno Setup 6) & Quick Local Swap
+To compile a full Windows Setup installer (`dist/ScrcpyStudio-Setup-vX.Y.Z.exe`) that installs to `C:\Program Files\Scrcpy Studio` (with user data stored in `%LOCALAPPDATA%\Scrcpy Studio`):
+```bash
+python scripts/build_installer.py
+```
+*Or double-click **`scripts/build_installer.bat`**.*
+
+To quickly rebuild `dist/ScrcpyStudio.exe` and swap it directly into your `C:\Program Files\Scrcpy Studio` installation:
+```bash
+python scripts/quick_update.py
+```
+*Or double-click **`scripts/quick_update.bat`**.*
+
 ---
 
 ## 📁 Project Architecture
@@ -126,31 +146,41 @@ z:/Github/Scrcpy-UI/
 │   ├── adb.exe                 # Android Debug Bridge binary
 │   └── scrcpy-server           # Android server JAR
 │
-├── data/                       # Application cache & user persistence
+├── installer/                  # Windows installer configuration
+│   └── ScrcpyStudio.iss        # Inno Setup 6 installer script (Program Files + user data isolation)
+│
+├── scripts/                    # Local build, installer, backup & swap helpers
+│   ├── build_exe.py / .bat     # PyInstaller single-file .exe builder
+│   ├── build_installer.py/.bat # Inno Setup installer builder
+│   └── quick_update.py / .bat  # Quick rebuild & UAC-aware swap into Program Files
+│
+├── data/                       # Application cache & user persistence (or %LOCALAPPDATA%\Scrcpy Studio)
 │   ├── config.json             # Presets, pinned devices & favorite apps
 │   └── icons/                  # High-density cached icon assets & manifest
 │
 ├── core/                       # Backend controllers & background workers
-│   ├── adb_manager.py          # ADB execution interface & AdbDevice dataclass
+│   ├── adb_manager.py          # ADB execution interface, AdbDevice dataclass & workers
 │   ├── network_scanner.py      # Enterprise CIDR subnet sweep & Priority Phase 0 probe
-│   ├── config_manager.py       # Thread-safe JSON configuration manager
+│   ├── config_manager.py       # Thread-safe JSON config manager & writable data dir resolver
+│   ├── file_manager.py         # Async directory listing & batch upload/download workers
 │   ├── process_manager.py      # Scrcpy supervisor & screen timeout ref-counter
 │   ├── icon_manager.py         # Dual-engine on-device & web icon scraper
 │   ├── hotkey_manager.py       # Win32 RegisterHotKey & native event filter
 │   ├── scrcpy_updater.py       # GitHub release checker & binary downloader
-│   ├── app_updater.py          # Scrcpy Studio in-app self-updater engine
+│   ├── app_updater.py          # Scrcpy Studio in-app self-updater engine (UAC-aware)
 │   └── shortcut_manager.py     # Windows .lnk shortcut generator with ICO converter
 │
 └── ui/                         # Presentation layer (PySide6 Qt6 widgets)
     ├── main_window.py          # Main dashboard, top header & system tray
     └── components/
         ├── companion_bar.py    # Magnetic floating companion toolbar (QtScrcpy style)
-        ├── device_card.py      # Device tile (battery %, model, state badges)
+        ├── device_card.py      # Device tile (battery %, timeout selector, TCP 5555, state badges)
         ├── favorites_bar.py    # Favorite apps dock with dynamic scroll grid
         ├── app_launcher.py     # Package manager & virtual display presets
+        ├── file_explorer.py    # Two-way Android file explorer tab
         ├── stream_panel.py     # Scrcpy parameters (bitrate, fps, encoders)
         ├── command_injector.py # Keystroke simulator & custom shell CLI
-        ├── settings_panel.py   # Settings hub, Windows startup & global hotkeys
+        ├── settings_panel.py   # Settings hub, Windows startup, notifications & global hotkeys
         ├── scrcpy_updater_dialog.py # Official Scrcpy binary manager dialog
         ├── app_updater_dialog.py    # Scrcpy Studio self-updater modal
         ├── device_profile_dialog.py # Per-device custom profiles & hardware serials

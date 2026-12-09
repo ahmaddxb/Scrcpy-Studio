@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QThread, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRect, QThread, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.adb_manager import AdbDevice, AdbDeviceScanner, AdbManager
+from core.adb_manager import AdbDevice, AdbDeviceScanner, AdbManager, EnableTcpipWorker
 from core.config_manager import ConfigManager
 from core.icon_manager import IconManager
 from core.process_manager import ProcessManager
@@ -32,6 +32,7 @@ from ui.components.command_injector import CommandInjectorWidget
 from ui.components.device_card import DeviceCard
 from ui.components.drop_zone import DropZoneWidget
 from ui.components.favorites_bar import FavoriteAppsBar
+from ui.components.file_explorer import FileExplorerWidget
 from ui.components.log_viewer import LogViewer
 from ui.components.quick_actions import QuickActionBar
 from ui.components.settings_panel import SettingsPanel
@@ -103,18 +104,38 @@ class MainWindow(QMainWindow):
         max_avail_h = (avail.height() - 60) if avail else 1080
 
         default_w = min(1380, max(1180, max_avail_w))
-        default_h = min(880, max(720, max_avail_h))
+        default_h = min(900, max(720, max_avail_h))
 
         saved_w = self.config.get("main_window_width", default_w)
         saved_h = self.config.get("main_window_height", default_h)
+        saved_x = self.config.get("main_window_x", None)
+        saved_y = self.config.get("main_window_y", None)
         saved_max = self.config.get("main_window_maximized", False)
 
         target_w = max(1180, min(saved_w, max_avail_w if avail else saved_w))
         target_h = max(720, min(saved_h, max_avail_h if avail else saved_h))
 
         self.resize(target_w, target_h)
+        if isinstance(saved_x, int) and isinstance(saved_y, int):
+            target_rect = QRect(saved_x, saved_y, target_w, target_h)
+            on_screen = False
+            for scr in QApplication.screens():
+                inter = scr.availableGeometry().intersected(target_rect)
+                if inter.width() >= 100 and inter.height() >= 60:
+                    on_screen = True
+                    break
+            if on_screen:
+                self.move(saved_x, saved_y)
+
         self._last_normal_width = target_w
         self._last_normal_height = target_h
+        self._last_normal_x = self.x()
+        self._last_normal_y = self.y()
+
+        self._geom_save_timer = QTimer(self)
+        self._geom_save_timer.setSingleShot(True)
+        self._geom_save_timer.setInterval(1000)
+        self._geom_save_timer.timeout.connect(self._save_window_geometry)
 
         if saved_max:
             self.showMaximized()
@@ -199,22 +220,28 @@ class MainWindow(QMainWindow):
         self.nav_btn_apps.clicked.connect(lambda: self._switch_page(1))
         nav_layout.addWidget(self.nav_btn_apps)
 
+        self.nav_btn_files = QPushButton("📂 Files")
+        self.nav_btn_files.setProperty("class", "navPill")
+        self.nav_btn_files.setCursor(Qt.PointingHandCursor)
+        self.nav_btn_files.clicked.connect(lambda: self._switch_page(2))
+        nav_layout.addWidget(self.nav_btn_files)
+
         self.nav_btn_console = QPushButton("💻 ADB Console")
         self.nav_btn_console.setProperty("class", "navPill")
         self.nav_btn_console.setCursor(Qt.PointingHandCursor)
-        self.nav_btn_console.clicked.connect(lambda: self._switch_page(2))
+        self.nav_btn_console.clicked.connect(lambda: self._switch_page(3))
         nav_layout.addWidget(self.nav_btn_console)
 
         self.nav_btn_logs = QPushButton("📋 Logs")
         self.nav_btn_logs.setProperty("class", "navPill")
         self.nav_btn_logs.setCursor(Qt.PointingHandCursor)
-        self.nav_btn_logs.clicked.connect(lambda: self._switch_page(3))
+        self.nav_btn_logs.clicked.connect(lambda: self._switch_page(4))
         nav_layout.addWidget(self.nav_btn_logs)
 
         self.nav_btn_settings = QPushButton("⚙️ Settings")
         self.nav_btn_settings.setProperty("class", "navPill")
         self.nav_btn_settings.setCursor(Qt.PointingHandCursor)
-        self.nav_btn_settings.clicked.connect(lambda: self._switch_page(4))
+        self.nav_btn_settings.clicked.connect(lambda: self._switch_page(5))
         nav_layout.addWidget(self.nav_btn_settings)
 
         header_layout.addWidget(nav_box)
@@ -354,7 +381,11 @@ class MainWindow(QMainWindow):
         self.app_launcher = AppLauncherWidget(self.adb, self.config)
         self.main_stack.addWidget(self.app_launcher)
 
-        # --- PAGE 2: 💻 FULL-SIZE ADB COMMAND INJECTOR & CONSOLE ---
+        # --- PAGE 2: 📂 TWO-WAY ANDROID FILE EXPLORER ---
+        self.file_explorer = FileExplorerWidget(self.adb, self.config)
+        self.main_stack.addWidget(self.file_explorer)
+
+        # --- PAGE 3: 💻 FULL-SIZE ADB COMMAND INJECTOR & CONSOLE ---
         page_console = QWidget()
         l_page_console = QVBoxLayout(page_console)
         l_page_console.setContentsMargins(0, 0, 0, 0)
@@ -393,6 +424,7 @@ class MainWindow(QMainWindow):
         buttons = [
             self.nav_btn_mirror,
             self.nav_btn_apps,
+            self.nav_btn_files,
             self.nav_btn_console,
             self.nav_btn_logs,
             self.nav_btn_settings,
@@ -428,6 +460,11 @@ class MainWindow(QMainWindow):
         # Drop zone
         self.drop_zone.status_message.connect(
             lambda msg: self._append_log("FileTransfer", msg)
+        )
+
+        # File explorer
+        self.file_explorer.status_message.connect(
+            lambda msg: self._append_log("Files", msg)
         )
 
         # Command injector
@@ -473,7 +510,7 @@ class MainWindow(QMainWindow):
             )
         if not serial:
             if hasattr(self, "tray_icon") and self.tray_icon.isVisible():
-                self.tray_icon.showMessage(
+                self._notify(
                     "Favorite App",
                     "No connected Android device found.",
                     QSystemTrayIcon.MessageIcon.Warning,
@@ -611,13 +648,12 @@ class MainWindow(QMainWindow):
             )
         if not serial:
             self._append_log("AppTransfer", "[Notice] No connected Android device found to move apps from.")
-            if hasattr(self, "tray_icon") and self.tray_icon.isVisible():
-                self.tray_icon.showMessage(
-                    "Move to PC",
-                    "No connected Android device found.",
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    3000,
-                )
+            self._notify(
+                "Move to PC",
+                "No connected Android device found.",
+                QSystemTrayIcon.MessageIcon.Warning,
+                3000,
+            )
             return
 
         if not self._check_runtime_installed():
@@ -626,8 +662,8 @@ class MainWindow(QMainWindow):
         pkg = self.adb.get_current_focused_package(serial)
         if not pkg or "launcher" in pkg.lower() or "systemui" in pkg.lower():
             self._append_log("AppTransfer", "[Notice] No active foreground app found open on phone screen.")
-            if not self.isVisible() and hasattr(self, "tray_icon") and self.tray_icon.isVisible():
-                self.tray_icon.showMessage(
+            if not self.isVisible():
+                self._notify(
                     "Move to PC",
                     "No active foreground app open on phone screen.",
                     QSystemTrayIcon.MessageIcon.Warning,
@@ -645,8 +681,8 @@ class MainWindow(QMainWindow):
             preset_res = fav.get("display_res", "")
 
         self._append_log("AppTransfer", f"Detected active app '{name}' ({pkg}) on phone. Transferring to PC...")
-        if not self.isVisible() and hasattr(self, "tray_icon") and self.tray_icon.isVisible():
-            self.tray_icon.showMessage(
+        if not self.isVisible():
+            self._notify(
                 "Move to PC",
                 f"Transferring '{name}' to PC Virtual Display...",
                 QSystemTrayIcon.MessageIcon.Information,
@@ -754,12 +790,14 @@ class MainWindow(QMainWindow):
         card.otg_requested.connect(lambda s=dev.serial: self._launch_device_otg(s))
         card.stop_requested.connect(lambda s=dev.serial: self._stop_device(s))
         card.disconnect_requested.connect(lambda s=dev.serial: self._on_disconnect_device(s))
+        card.tcpip_requested.connect(lambda s=dev.serial: self._on_enable_tcpip_device(s))
         card.remove_requested.connect(lambda s=dev.serial: self._on_remove_device(s))
         card.connect_requested.connect(self._on_reconnect_pinned_device)
         card.pin_toggled.connect(self._on_pin_toggled)
         card.profile_requested.connect(self._open_device_profile_dialog)
         card.move_up_requested.connect(self._on_move_device_up)
         card.move_down_requested.connect(self._on_move_device_down)
+        card.screen_timeout_requested.connect(self._on_set_screen_timeout)
         return card
 
     def _on_move_device_up(self, serial: str):
@@ -1007,6 +1045,7 @@ class MainWindow(QMainWindow):
             self.drop_zone.set_device(None)
             self.command_injector.set_device(None)
             self.app_launcher.set_device(None)
+            self.file_explorer.set_device(None)
             self.lbl_status_device.setText("No device selected")
             self._update_tray_menu()
             return
@@ -1019,6 +1058,7 @@ class MainWindow(QMainWindow):
         self.drop_zone.set_device(dev.serial)
         self.command_injector.set_device(dev.serial)
         self.app_launcher.set_device(dev.serial)
+        self.file_explorer.set_device(dev.serial)
         self.lbl_status_device.setText(f"Active Device: {alias} ({dev.serial})")
         self._update_tray_menu()
 
@@ -1066,13 +1106,12 @@ class MainWindow(QMainWindow):
         if target:
             self._launch_device(target)
         else:
-            if hasattr(self, "tray_icon") and self.tray_icon.isVisible():
-                self.tray_icon.showMessage(
-                    "Mirror Screen",
-                    "No connected Android device found.",
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    3000,
-                )
+            self._notify(
+                "Mirror Screen",
+                "No connected Android device found.",
+                QSystemTrayIcon.MessageIcon.Warning,
+                3000,
+            )
 
     def _on_hotkey_status_changed(self, msg: str):
         if hasattr(self, "settings_panel"):
@@ -1100,6 +1139,59 @@ class MainWindow(QMainWindow):
         self._append_log("System", f"Disconnecting {serial}...")
         ok, msg = self.adb.disconnect_wireless(serial)
         self._append_log("ADB", f"Disconnected {serial}: {msg or ('OK' if ok else 'Failed')}")
+        self._manual_refresh()
+
+    def _on_enable_tcpip_device(self, serial: str):
+        if not serial:
+            return
+        if not hasattr(self, "_tcpip_workers"):
+            self._tcpip_workers: Dict[str, EnableTcpipWorker] = {}
+        existing = self._tcpip_workers.get(serial)
+        if existing and existing.isRunning():
+            return
+
+        if serial in self.card_widgets:
+            self.card_widgets[serial].set_tcpip_busy(True)
+
+        self._append_log("System", f"Enabling TCP/IP port 5555 and auto-connecting wirelessly for {serial}...")
+        worker = EnableTcpipWorker(self.adb, serial, port=5555, parent=self)
+        self._tcpip_workers[serial] = worker
+        worker.finished_result.connect(self._on_tcpip_finished)
+        worker.start()
+
+    def _on_tcpip_finished(self, serial: str, success: bool, endpoint: str, message: str):
+        worker = getattr(self, "_tcpip_workers", {}).pop(serial, None)
+        if worker is not None:
+            worker.deleteLater()
+
+        if serial in self.card_widgets:
+            self.card_widgets[serial].set_tcpip_busy(False)
+
+        self._append_log("ADB", message)
+        if endpoint:
+            self.config.add_recent_ip(endpoint)
+
+        self._manual_refresh()
+
+        title = "Wireless ADB Ready" if success else "Wireless ADB Notice"
+        icon = QSystemTrayIcon.Information if success else QSystemTrayIcon.Warning
+        self._notify(title, message, icon, 4000)
+
+    def _on_set_screen_timeout(self, serial: str, timeout_ms: int):
+        if not serial:
+            return
+        if timeout_ms >= 3600000:
+            label = f"{timeout_ms // 3600000}h"
+        elif timeout_ms >= 60000:
+            label = f"{timeout_ms // 60000}m"
+        else:
+            label = f"{timeout_ms // 1000}s"
+
+        ok = self.adb.set_screen_off_timeout(serial, timeout_ms)
+        if ok:
+            self._append_log("ADB", f"Set screen timeout for {serial} to {label} ({timeout_ms} ms)")
+        else:
+            self._append_log("ADB", f"Failed to set screen timeout for {serial} to {label}")
         self._manual_refresh()
 
     def _on_remove_device(self, serial: str):
@@ -1181,13 +1273,12 @@ class MainWindow(QMainWindow):
                 "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284C7, stop:1 #38BDF8); "
                 "color: #FFFFFF; font-weight: 800; font-size: 11px; padding: 2px 9px; border-radius: 4px; border: 1px solid #7DD3FC;"
             )
-            if self.config.get("notifications_enabled", True) and hasattr(self, "tray_icon"):
-                self.tray_icon.showMessage(
-                    "Scrcpy Studio Update Available",
-                    f"Scrcpy Studio {tag} is available on GitHub with new features and improvements!",
-                    QSystemTrayIcon.Information,
-                    5000,
-                )
+            self._notify(
+                "Scrcpy Studio Update Available",
+                f"Scrcpy Studio {tag} is available on GitHub with new features and improvements!",
+                QSystemTrayIcon.Information,
+                5000,
+            )
         else:
             self.lbl_app_ver.setText(APP_VERSION)
             self.lbl_app_ver.setToolTip(f"Scrcpy Studio {APP_VERSION} (Up to Date • Click to check for updates)")
@@ -1462,6 +1553,8 @@ class MainWindow(QMainWindow):
             self.app_launcher.adb = self.adb
         if hasattr(self, "command_injector"):
             self.command_injector.adb = self.adb
+        if hasattr(self, "file_explorer"):
+            self.file_explorer.adb = self.adb
 
         self._append_log("Updater", f"Scrcpy runtime successfully deployed ({new_version})!")
         self._start_scanner()
@@ -1500,7 +1593,7 @@ class MainWindow(QMainWindow):
         max_avail_h = (avail.height() - 60) if avail else 1080
 
         saved_w = self.config.get("main_window_width", 1380)
-        saved_h = self.config.get("main_window_height", 880)
+        saved_h = self.config.get("main_window_height", 900)
 
         # Target healthy dimensions
         target_w = max(1180, min(saved_w, max_avail_w))
@@ -1535,6 +1628,14 @@ class MainWindow(QMainWindow):
             self.scanner.interval_ms = interval_ms
             self._append_log("System", f"Device scan interval updated to {interval_ms} ms")
 
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if not self.isMaximized() and not self.isMinimized() and self.isVisible():
+            self._last_normal_x = self.x()
+            self._last_normal_y = self.y()
+            if hasattr(self, "_geom_save_timer"):
+                self._geom_save_timer.start()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         # Only record user-chosen dimensions that are healthy, ignoring temporary sleep/DPMS collapsing
@@ -1542,6 +1643,8 @@ class MainWindow(QMainWindow):
             if self.width() >= 1180 and self.height() >= 720:
                 self._last_normal_width = self.width()
                 self._last_normal_height = self.height()
+                if hasattr(self, "_geom_save_timer"):
+                    self._geom_save_timer.start()
 
     def _save_window_geometry(self):
         try:
@@ -1549,14 +1652,39 @@ class MainWindow(QMainWindow):
             self.config.set("main_window_maximized", is_max)
             w = getattr(self, "_last_normal_width", None) or self.width()
             h = getattr(self, "_last_normal_height", None) or self.height()
+            x = getattr(self, "_last_normal_x", None)
+            y = getattr(self, "_last_normal_y", None)
             if not is_max:
                 w = self.width()
                 h = self.height()
+                x = self.x()
+                y = self.y()
             if w >= 1180 and h >= 720:
                 self.config.set("main_window_width", w)
                 self.config.set("main_window_height", h)
+            if isinstance(x, int) and isinstance(y, int):
+                self.config.set("main_window_x", x)
+                self.config.set("main_window_y", y)
         except Exception:
             pass
+
+    def _notify(
+        self,
+        title: str,
+        message: str,
+        icon=QSystemTrayIcon.Information,
+        duration_ms: int = 3500,
+        category: str = "general",
+    ):
+        """Show a tray notification only when its configured category is enabled."""
+        if not hasattr(self, "tray_icon") or not self.tray_icon.isVisible():
+            return
+        if category == "tray":
+            if not self.config.get("tray_notifications_enabled", False):
+                return
+        elif not self.config.get("notifications_enabled", True):
+            return
+        self.tray_icon.showMessage(title, message, icon, duration_ms)
 
     def _force_quit(self):
         self._append_log("System", "Quitting Scrcpy Studio...")
@@ -1576,14 +1704,14 @@ class MainWindow(QMainWindow):
         if close_to_tray and self.tray_icon.isVisible():
             event.ignore()
             self.hide()
-            notify_enabled = self.config.get("notifications_enabled", True)
-            if notify_enabled and not getattr(self, "_tray_notified", False):
+            if not getattr(self, "_tray_notified", False):
                 self._tray_notified = True
-                self.tray_icon.showMessage(
+                self._notify(
                     "Scrcpy Studio",
                     "Running in background. Click tray icon to restore or launch favorite apps.",
                     QSystemTrayIcon.Information,
                     3000,
+                    category="tray",
                 )
         else:
             self._force_quit()

@@ -9,7 +9,7 @@ from typing import Dict, Optional, Set
 from PySide6.QtCore import QObject, QRunnable, QSize, QThread, QThreadPool, Signal
 from PySide6.QtGui import QIcon, QPixmap
 
-from core.config_manager import get_project_root
+from core.config_manager import get_data_dir, get_project_root
 
 
 class IconFetchRunnable(QRunnable):
@@ -154,7 +154,7 @@ class IconManager(QObject):
     def __init__(self, cache_dir: Optional[Path] = None, adb_bin: Optional[str] = None, parent=None):
         super().__init__(parent)
         if cache_dir is None:
-            cache_dir = Path(__file__).parent.parent / "data" / "icons"
+            cache_dir = get_data_dir() / "data" / "icons"
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.manifest_file = self.cache_dir / "manifest.json"

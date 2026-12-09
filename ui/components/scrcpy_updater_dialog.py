@@ -238,7 +238,8 @@ class ScrcpyUpdaterDialog(QDialog):
             except Exception:
                 pass
 
-        target_dir = self.config.get_scrcpy_bin_dir()
+        target_dir = self.config.get_writable_scrcpy_dir()
+        self._last_target_dir = target_dir
         self.downloader = ScrcpyDownloadWorker(download_url, target_dir, self)
         self.downloader.progress_updated.connect(self._on_download_progress)
         self.downloader.step_changed.connect(lambda text: self.lbl_progress_status.setText(text))
@@ -258,6 +259,8 @@ class ScrcpyUpdaterDialog(QDialog):
 
         if success:
             self.progress_bar.setValue(100)
+            if hasattr(self, "_last_target_dir"):
+                self.config.set("scrcpy_path", str(self._last_target_dir))
             self._update_version_display(force_refresh=True)
             self.badge_status.setText("Up to Date ✓")
             self.badge_status.setStyleSheet("background: #14532D; color: #BBF7D0; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: bold;")
