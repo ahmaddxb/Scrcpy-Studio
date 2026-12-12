@@ -616,6 +616,19 @@ class ConfigManager:
         profile["unlock_pin_press_enter"] = bool(press_enter)
         self.save_device_profile(serial, profile, hardware_serial=hardware_serial)
 
+    def get_device_auto_unlock(self, serial: str, hardware_serial: str = "") -> bool:
+        """Return True if auto-unlock on mirror is enabled for this device."""
+        profile = self.get_device_profile(serial, hardware_serial=hardware_serial)
+        return bool(profile.get("auto_unlock_on_mirror", False))
+
+    def set_device_auto_unlock(self, serial: str, enabled: bool, hardware_serial: str = "") -> None:
+        """Enable or disable automatic smart unlock when starting mirroring for this device."""
+        if not serial and not hardware_serial:
+            return
+        profile = dict(self.get_device_profile(serial, hardware_serial=hardware_serial))
+        profile["auto_unlock_on_mirror"] = bool(enabled)
+        self.save_device_profile(serial, profile, hardware_serial=hardware_serial)
+
     def set_device_custom_settings(self, serial: str, enabled: bool, hardware_serial: str = "") -> None:
         """Toggle whether a device uses custom overrides vs global settings."""
         if not serial and not hardware_serial:

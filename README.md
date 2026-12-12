@@ -79,6 +79,7 @@
 
 ### 🔋 12. Smart PIN Unlock, Screen Timeout Safety & Clipboard Screenshots
 * **Smart 1-Click Encrypted PIN Unlock (`🔓`)**: Optionally store a per-device lockscreen PIN/password encrypted with **Windows DPAPI** in **⚙️ Device Profile**. Clicking **`🔓 Unlock`** inspects `dumpsys window policy` and `dumpsys trust` first—waking only if already unlocked, swiping only for Extend Unlock / swipe screens, and sending encrypted PIN keyevents only when `deviceLocked=1`.
+* **Optional Auto-Unlock on Mirror**: Enable **`🔓 Auto-unlock device when mirroring starts`** per device in **⚙️ Device Profile** to run smart unlock automatically when starting a mirror session (without waking the physical display if already unlocked).
 * **Clickable Screen Timeout Selector (`⏱️`)**: Click the timeout badge on any device card to switch Android's screen sleep timeout (`15s`, `30s`, `1m`, `2m`, `5m`, `10m`, `30m`, or `24h Keep Awake`) on the fly.
 * **24-Hour Timeout Boost**: Automatically extends phone screen timeout during mirroring sessions to prevent unwanted sleep and restores your original timeout when the last session closes.
 * **1-Click Clipboard Screenshots**: Capturing a screenshot from Quick Actions or the Companion Toolbar copies the PNG straight to the Windows clipboard and saves a copy to `Pictures\Scrcpy_Screenshots`.

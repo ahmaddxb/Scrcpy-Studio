@@ -1,4 +1,5 @@
 import os
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -80,8 +81,11 @@ class AutoReconnectWorker(QThread):
 class MainWindow(QMainWindow):
     """Main application window for Scrcpy Studio."""
 
+    auto_unlock_log = Signal(str)
+
     def __init__(self, config_manager: ConfigManager, parent=None):
         super().__init__(parent)
+        self.auto_unlock_log.connect(lambda msg: self._append_log("Unlock", msg))
         self.config = config_manager
         self.adb = AdbManager(self.config.get_scrcpy_bin_dir())
         self.process_manager = ProcessManager(self.config.get_scrcpy_bin_dir(), adb=self.adb, parent=self)
@@ -1358,7 +1362,28 @@ class MainWindow(QMainWindow):
             dev_name = self.devices[serial].display_name
 
         self._append_log("System", f"Starting mirroring session for {dev_name} ({serial})...")
+        if not settings.get("otg_mode", False) and not settings.get("no_video", False):
+            self._maybe_auto_unlock(serial)
         self.process_manager.start_session(serial, settings, dev_name)
+
+    def _maybe_auto_unlock(self, serial: str):
+        """If enabled in the device profile, run smart unlock asynchronously when mirroring starts."""
+        dev = self.devices.get(serial)
+        hw_serial = dev.hardware_serial if dev and getattr(dev, "hardware_serial", "") else ""
+        if not self.config.get_device_auto_unlock(serial, hardware_serial=hw_serial):
+            return
+        pin, press_enter = self.config.get_device_unlock_pin(serial, hardware_serial=hw_serial)
+
+        def _worker():
+            try:
+                ok, status_msg = self.adb.unlock_device_smart(
+                    serial, pin=pin, press_enter=press_enter, wake_if_unlocked=False
+                )
+                self.auto_unlock_log.emit(f"[Auto-Unlock] {status_msg} ({serial})")
+            except Exception as e:
+                self.auto_unlock_log.emit(f"[Auto-Unlock] Failed for {serial}: {e}")
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _launch_device_otg(self, serial: str):
         self._launch_device(serial, extra_override={"otg_mode": True})

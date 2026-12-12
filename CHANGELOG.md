@@ -5,6 +5,7 @@ All notable changes to **Scrcpy Studio** are documented in this file.
 ## [v1.0.19] - 2026-12-12
 
 ### Added
+- **Auto-Unlock on Mirror**: Added a per-device **`🔓 Auto-unlock device when mirroring starts`** option in **⚙️ Device Profile** (`auto_unlock_on_mirror` in `core/config_manager.py` & `ui/components/device_profile_dialog.py`), triggered asynchronously via `MainWindow._maybe_auto_unlock()` using `unlock_device_smart(..., wake_if_unlocked=False)` so already-unlocked phones are not woken unnecessarily.
 - **Smart 1-Click Encrypted PIN / Password Unlock**: Added per-device lockscreen PIN/password storage encrypted with current-user Windows DPAPI (`protect_secret` / `unprotect_secret` in `core/config_manager.py`), configurable inside **⚙️ Device Profile** (`DeviceProfileDialog`) with an optional *Press Enter* toggle. `AdbManager.get_lock_state()` inspects `dumpsys window policy` and `dumpsys trust` so **`🔓 Unlock`** wakes only if already unlocked, swipes only for Extend Unlock / swipe screens, and re-verifies `deviceLocked=1` before sending numeric keyevents (`KEYCODE_0`–`KEYCODE_9` + optional `ENTER`).
 - **File Explorer Clickable Column Sorting**: Click `Name`, `Size`, `Modified`, or `Type` headers to sort with true numeric byte size, chronological date order, folder-first grouping, and **Modified (Newest First)** as the default sort.
 

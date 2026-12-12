@@ -444,12 +444,23 @@ class AdbManager:
 
         return {"keyguard_showing": keyguard_showing, "device_locked": device_locked}
 
-    def unlock_device_smart(self, serial: str, pin: str = "", press_enter: bool = True) -> Tuple[bool, str]:
-        """Wake screen, inspect lock state, and swipe or enter PIN only when actually needed."""
+    def unlock_device_smart(
+        self,
+        serial: str,
+        pin: str = "",
+        press_enter: bool = True,
+        wake_if_unlocked: bool = True,
+    ) -> Tuple[bool, str]:
+        """Wake screen (if needed), inspect lock state, and swipe or enter PIN only when actually needed."""
+        state = self.get_lock_state(serial)
+        if not wake_if_unlocked and not state["keyguard_showing"] and not state["device_locked"]:
+            return True, "Already unlocked"
+
         self.send_keyevent(serial, 224)  # KEYCODE_WAKEUP
         time.sleep(0.25)
 
-        state = self.get_lock_state(serial)
+        if wake_if_unlocked:
+            state = self.get_lock_state(serial)
         keyguard_showing = state["keyguard_showing"]
         device_locked = state["device_locked"]
 

@@ -33,7 +33,7 @@ class DeviceProfileDialog(QDialog):
 
         alias = self.config.get_device_alias(self.serial, fallback=self.serial, hardware_serial=self.hw_serial)
         self.setWindowTitle(f"Device Profile — {alias}")
-        self.setFixedSize(520, 640)
+        self.setFixedSize(520, 670)
         self.setModal(True)
         self._pin_cleared = False
         self._has_saved_pin = False
@@ -160,6 +160,11 @@ class DeviceProfileDialog(QDialog):
         self.chk_pin_enter.setStyleSheet("QCheckBox { color: #94A3B8; font-size: 11px; } QCheckBox::indicator { width: 14px; height: 14px; }")
         c_layout.addWidget(self.chk_pin_enter)
 
+        self.chk_auto_unlock = QCheckBox("🔓 Auto-unlock device when mirroring starts")
+        self.chk_auto_unlock.setToolTip("Automatically unlocks (swipe or saved encrypted PIN) when starting a mirror session if the phone is locked.")
+        self.chk_auto_unlock.setStyleSheet("QCheckBox { color: #E2E8F0; font-size: 12px; font-weight: 500; } QCheckBox::indicator { width: 16px; height: 16px; }")
+        c_layout.addWidget(self.chk_auto_unlock)
+
         c_layout.addSpacing(4)
 
         # Checkbox 1: Independent Settings
@@ -236,6 +241,7 @@ class DeviceProfileDialog(QDialog):
         )
         self.btn_clear_pin.setVisible(self._has_saved_pin)
         self.chk_pin_enter.setChecked(press_enter)
+        self.chk_auto_unlock.setChecked(self.config.get_device_auto_unlock(self.serial, hardware_serial=self.hw_serial))
 
     def _on_clear_pin(self):
         self._pin_cleared = True
@@ -278,6 +284,11 @@ class DeviceProfileDialog(QDialog):
             self.serial,
             pin_arg,
             press_enter=self.chk_pin_enter.isChecked(),
+            hardware_serial=self.hw_serial,
+        )
+        self.config.set_device_auto_unlock(
+            self.serial,
+            self.chk_auto_unlock.isChecked(),
             hardware_serial=self.hw_serial,
         )
 
