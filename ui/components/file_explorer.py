@@ -1,9 +1,10 @@
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -75,6 +76,13 @@ class FileExplorerWidget(QWidget):
         self._active_preview_entry: Optional[Dict] = None
         self._current_preview_local: Optional[Path] = None
         self._current_preview_image: Optional[QImage] = None
+        self._sort_col: int = 2
+        self._sort_order: Qt.SortOrder = Qt.DescendingOrder
+
+        self._preview_debounce_timer = QTimer(self)
+        self._preview_debounce_timer.setSingleShot(True)
+        self._preview_debounce_timer.setInterval(250)
+        self._preview_debounce_timer.timeout.connect(self._load_debounced_preview)
 
         self.setAcceptDrops(True)
         self._setup_ui()
@@ -234,6 +242,10 @@ class FileExplorerWidget(QWidget):
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(self._sort_col, self._sort_order)
+        header.sectionClicked.connect(self._on_header_clicked)
 
         self.table.setStyleSheet(
             "QTableWidget { background-color: #14161F; alternate-background-color: #181B26; "
@@ -242,6 +254,7 @@ class FileExplorerWidget(QWidget):
             "QTableWidget::item:selected { background-color: #1D4ED855; color: #FFFFFF; }"
             "QHeaderView::section { background-color: #1B1E29; color: #94A3B8; font-weight: bold; "
             "border: none; border-bottom: 1px solid #2B303E; padding: 8px 10px; }"
+            "QHeaderView::section:hover { background-color: #232736; color: #FFFFFF; }"
         )
         splitter.addWidget(self.table)
 
@@ -394,9 +407,36 @@ class FileExplorerWidget(QWidget):
         self._render_entries()
         self._clear_preview("Select an image or file\nto preview details")
 
+    def _on_header_clicked(self, col: int):
+        """Sort entries by clicked column (defaulting Size/Modified to descending)."""
+        if col == self._sort_col:
+            self._sort_order = (
+                Qt.DescendingOrder if self._sort_order == Qt.AscendingOrder else Qt.AscendingOrder
+            )
+        else:
+            self._sort_col = col
+            self._sort_order = Qt.DescendingOrder if col in (1, 2) else Qt.AscendingOrder
+        self.table.horizontalHeader().setSortIndicator(self._sort_col, self._sort_order)
+        self._render_entries()
+
+    def _sort_key(self, entry: Dict):
+        name_l = entry["name"].lower()
+        if self._sort_col == 1:
+            return (entry.get("size", 0), name_l)
+        if self._sort_col == 2:
+            return (entry.get("date", ""), name_l)
+        if self._sort_col == 3:
+            ext = "" if entry["is_dir"] else Path(entry["name"]).suffix.lower()
+            return (ext, name_l)
+        return name_l
+
     def _render_entries(self):
         query = self.filter_edit.text().strip().lower()
         filtered = [e for e in self._entries if not query or query in e["name"].lower()]
+        reverse = self._sort_order == Qt.DescendingOrder
+        dirs = sorted((e for e in filtered if e["is_dir"]), key=self._sort_key, reverse=reverse)
+        files = sorted((e for e in filtered if not e["is_dir"]), key=self._sort_key, reverse=reverse)
+        filtered = dirs + files
 
         self.table.setRowCount(len(filtered))
         for row, entry in enumerate(filtered):
@@ -537,6 +577,7 @@ class FileExplorerWidget(QWidget):
     def _on_selection_changed(self):
         if not hasattr(self, "preview_panel") or not self.preview_panel.isVisible():
             return
+        self._preview_debounce_timer.stop()
         selected = self._get_selected_entries()
         if len(selected) != 1:
             msg = f"{len(selected)} items selected" if len(selected) > 1 else "Select an image or file\nto preview details"
@@ -565,62 +606,86 @@ class FileExplorerWidget(QWidget):
             self.lbl_preview_img.setPixmap(QPixmap())
             self.lbl_preview_img.setText("⏳ Loading image preview...")
             self.lbl_preview_meta.setText(f"Name: {entry['name']}\nSize: {_format_size(size)}\nModified: {entry.get('date', '')}")
-            worker = PreviewLoadWorker(self.adb, self.selected_serial, entry["path"], size=size, parent=self)
-            self._preview_worker = worker
-            worker.preview_ready.connect(self._on_preview_ready)
-            worker.finished.connect(lambda w=worker: self._on_preview_worker_done(w))
-            worker.start()
+            self._preview_debounce_timer.start()
         else:
             note = "Image too large (>25 MB)" if ext in IMAGE_EXTENSIONS else f"Type: {ext or 'File'}"
             self.lbl_preview_img.setPixmap(QPixmap())
             self.lbl_preview_img.setText(f"📄 {entry['name']}")
             self.lbl_preview_meta.setText(f"{note}\nSize: {_format_size(size)}\nModified: {entry.get('date', '')}")
 
+    def _load_debounced_preview(self):
+        """Start pulling & decoding the selected image after brief selection debounce."""
+        entry = self._active_preview_entry
+        if not entry or entry["is_dir"] or not self.selected_serial or not self.preview_panel.isVisible():
+            return
+        if entry["path"] != self._active_preview_remote:
+            return
+        worker = PreviewLoadWorker(
+            self.adb,
+            self.selected_serial,
+            entry["path"],
+            size=entry.get("size", 0),
+            parent=self,
+        )
+        self._preview_worker = worker
+        worker.preview_ready.connect(self._on_preview_ready)
+        worker.finished.connect(lambda w=worker: self._on_preview_worker_done(w))
+        worker.start()
+
     def _on_preview_worker_done(self, worker: PreviewLoadWorker):
         if self._preview_worker is worker:
             self._preview_worker = None
         worker.deleteLater()
 
-    def _on_preview_ready(self, remote_path: str, local_path: str, error_msg: str):
+    def _on_preview_ready(self, remote_path: str, local_path: str, scaled_img, orig_w: int, orig_h: int, error_msg: str):
         if remote_path != self._active_preview_remote or not self._active_preview_entry:
             return
         entry = self._active_preview_entry
-        if error_msg or not local_path or not Path(local_path).exists():
+        if error_msg or scaled_img is None or scaled_img.isNull():
             self.lbl_preview_img.setPixmap(QPixmap())
             self.lbl_preview_img.setText(f"Preview unavailable\n{error_msg}")
             return
 
-        img = QImage(local_path)
-        if img.isNull():
-            self.lbl_preview_img.setPixmap(QPixmap())
-            self.lbl_preview_img.setText("Could not decode image")
-            return
-
-        self._current_preview_local = Path(local_path)
-        self._current_preview_image = img
-        pix = QPixmap.fromImage(img)
+        self._current_preview_local = Path(local_path) if local_path else None
+        self._current_preview_image = scaled_img
+        pix = QPixmap.fromImage(scaled_img)
         target_w = max(180, self.lbl_preview_img.width() - 12)
         target_h = max(180, self.lbl_preview_img.height() - 12)
-        scaled = pix.scaled(target_w, target_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        self.lbl_preview_img.setPixmap(scaled)
+        if pix.width() > target_w or pix.height() > target_h:
+            pix = pix.scaled(target_w, target_h, Qt.KeepAspectRatio, Qt.FastTransformation)
+        self.lbl_preview_img.setPixmap(pix)
         self.lbl_preview_meta.setText(
-            f"Name: {entry['name']}\nDimensions: {img.width()} × {img.height()} px\n"
+            f"Name: {entry['name']}\nDimensions: {orig_w} × {orig_h} px\n"
             f"Size: {_format_size(entry.get('size', 0))}\nModified: {entry.get('date', '')}"
         )
         self.btn_preview_copy.setVisible(True)
 
+    def _open_local_file_async(self, path: Path):
+        """Launch local file via Windows ShellExecute on a background thread so UI never stalls."""
+        def _launch():
+            try:
+                os.startfile(str(path))
+            except Exception as e:
+                self.status_message.emit(f"Could not open {path.name}: {e}")
+
+        threading.Thread(target=_launch, daemon=True).start()
+
     def _open_current_preview(self):
         if self._current_preview_local and self._current_preview_local.exists():
-            try:
-                os.startfile(str(self._current_preview_local))
-            except Exception as e:
-                QMessageBox.warning(self, "Open Failed", str(e))
+            self._open_local_file_async(self._current_preview_local)
         elif self._active_preview_entry and not self._active_preview_entry["is_dir"]:
             self._preview_file(self._active_preview_entry)
 
     def _copy_current_preview_image(self):
-        if self._current_preview_image and not self._current_preview_image.isNull():
-            QApplication.clipboard().setImage(self._current_preview_image)
+        img = None
+        if self._current_preview_local and self._current_preview_local.exists():
+            full_img = QImage(str(self._current_preview_local))
+            if not full_img.isNull():
+                img = full_img
+        if img is None:
+            img = self._current_preview_image
+        if img and not img.isNull():
+            QApplication.clipboard().setImage(img)
             self.status_message.emit("Copied preview image to clipboard.")
 
     def _delete_selected(self):
@@ -642,17 +707,7 @@ class FileExplorerWidget(QWidget):
         if reply != QMessageBox.Yes:
             return
 
-        errors = []
-        for entry in selected:
-            ok, msg = self.adb.delete_remote_path(self.selected_serial, entry["path"])
-            if not ok:
-                errors.append(f"{entry['name']}: {msg}")
-
-        if errors:
-            QMessageBox.warning(self, "Delete Error", "\n".join(errors[:5]))
-        else:
-            self.status_message.emit(f"Deleted {len(selected)} item(s) from {self.current_path}")
-        self.refresh()
+        self._start_transfer("delete", [e["path"] for e in selected], self.current_path)
 
     def _start_transfer(self, mode: str, sources: List[str], destination: str, open_after: bool = False):
         if not self.selected_serial:
@@ -684,14 +739,13 @@ class FileExplorerWidget(QWidget):
         self.lbl_status.setText(message)
         self.status_message.emit(message)
 
-        if success and getattr(self, "_open_after_transfer", False) and self._pending_preview_file:
-            try:
-                os.startfile(str(self._pending_preview_file))
-            except Exception as e:
-                QMessageBox.warning(self, "Open Failed", f"Downloaded file but could not open it:\n{e}")
+        open_after = getattr(self, "_open_after_transfer", False)
+        if success and open_after and self._pending_preview_file:
+            self._open_local_file_async(self._pending_preview_file)
         self._open_after_transfer = False
         self._pending_preview_file = None
-        self.refresh()
+        if not open_after:
+            self.refresh()
 
     def _show_context_menu(self, pos):
         selected = self._get_selected_entries()

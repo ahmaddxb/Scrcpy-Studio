@@ -1,6 +1,7 @@
 import ctypes
 from ctypes import wintypes
 import os
+import threading
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Callable
@@ -325,7 +326,7 @@ class CompanionToolBar(QWidget):
         # 1. Screen & Power State (Screen Off, Screen On, Unlock, Wake)
         self.btn_screen_off = self._create_btn("💤", "💤 Screen Off\nTurns off physical phone display while keeping mirroring active (Scrcpy Alt+O)", self._turn_screen_off)
         self.btn_screen_on = self._create_btn("📱", "📱 Screen On\nTurns physical phone display back on (Scrcpy Alt+Shift+O)", self._turn_screen_on)
-        self.btn_unlock = self._create_btn("🔓", "🔓 Unlock Device\nWakes screen and executes unlock swipe", self._unlock_device)
+        self.btn_unlock = self._create_btn("🔓", "🔓 Unlock Device\nWakes screen and unlocks (uses saved encrypted PIN if set)", self._unlock_device)
         self.btn_wake = self._create_btn("⚡", "⚡ Wake Up\nWakes phone screen from sleep", self._wake_up_device)
 
         self.actions_layout.addWidget(self.btn_screen_off)
@@ -618,9 +619,15 @@ class CompanionToolBar(QWidget):
         self.action_triggered.emit("Screen On", msg)
 
     def _unlock_device(self):
-        ok = self.adb.unlock_device(self.serial)
-        if ok:
-            self.action_triggered.emit("Unlock", f"Unlocked {self.serial}")
+        serial = self.serial
+        pin, press_enter = self.config.get_device_unlock_pin(serial) if self.config else ("", True)
+
+        def _worker():
+            ok, status_msg = self.adb.unlock_device_smart(serial, pin=pin, press_enter=press_enter)
+            if ok:
+                self.action_triggered.emit("Unlock", f"{status_msg} ({serial})")
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _wake_up_device(self):
         ok = self.adb.wake_up(self.serial)

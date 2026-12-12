@@ -19,14 +19,15 @@
 
 ### 🪟 2. Independent Virtual Displays & PC Window Geometry
 * **Dedicated Standalone Windows**: Launch any installed Android app in an independent virtual display window (`--new-display=...`) with custom PC window dimensions (`--window-width`, `--window-height`) without interrupting the physical phone screen.
-* **Resolution & DPI Presets**: Pre-configured and customizable display profiles (`1080x2316/420`, `1080x1920`, `1920x1080 DeX`, etc.).
+* **Android 17 (API 37) + Scrcpy v5.1 Compatibility**: Automatically enforces `--no-vd-system-decorations` on Android 17+ virtual displays so `VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY` (`canHostTasks`) stays active instead of cloning Display 0.
+* **Resolution & DPI Presets**: Pre-configured and customizable display profiles (`1080x2316`, `1080x1920`, `1920x1080 DeX`, etc.).
 
 ### 🧲 3. Magnetic Companion Toolbar (QtScrcpy Style)
 * **Floating Window Attachment**: Frameless companion toolbar that magnetically tracks and attaches flush to the outer edge of any active Scrcpy mirror or Virtual Display window.
 * **Natural Win32 Z-Order**: Bound via `GWLP_HWNDPARENT` so the toolbar naturally matches Scrcpy's exact Z-order and never hovers over other desktop applications.
 * **High-DPI Vector Navigation Icons**: Crisp SVG icons for **Recents** (`lsicon:menu-endways-filled`), **Home** (`akar-icons:square`), and **Back** (`akar-icons:chevron-left`).
 * **Smooth Fade-In Tooltips**: 1.0s hover delay with smooth cubic opacity fade-in transition next to each button.
-* **1-Click Controls**: Screen on/off, unlock, wake, power, instant clipboard screenshots, volume, app pull, and collapsible handle.
+* **1-Click Controls**: Screen on/off, smart encrypted PIN unlock, wake, power, instant clipboard screenshots, volume, app pull, and collapsible handle.
 
 ### ⭐ 4. Favorite Apps Dock & Live Icon Extraction
 * **Authentic App Logos**: Dual-engine extractor pulls launcher icons directly from device APKs via ADB (`exec-out unzip`) with HD Google Play Store metadata fallback.
@@ -76,16 +77,17 @@
 * **Scrcpy Binary Downloader**: Automatically checks for official [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 64-bit Windows releases and extracts runtime binaries directly to `scrcpy/` with zero manual setup.
 * **Zero-Restart Scrcpy Upgrades & Seamless Reconnection**: Releases Windows file locks during runtime binary replacement by terminating background processes, instantly snapshots and re-establishes severed wireless ADB TCP links post-deployment, and refreshes child widgets with 0 required app restarts.
 
-### 🔋 12. Screen Timeout Safety, Clipboard Screenshots & Flicker-Free Architecture
+### 🔋 12. Smart PIN Unlock, Screen Timeout Safety & Clipboard Screenshots
+* **Smart 1-Click Encrypted PIN Unlock (`🔓`)**: Optionally store a per-device lockscreen PIN/password encrypted with **Windows DPAPI** in **⚙️ Device Profile**. Clicking **`🔓 Unlock`** inspects `dumpsys window policy` and `dumpsys trust` first—waking only if already unlocked, swiping only for Extend Unlock / swipe screens, and sending encrypted PIN keyevents only when `deviceLocked=1`.
 * **Clickable Screen Timeout Selector (`⏱️`)**: Click the timeout badge on any device card to switch Android's screen sleep timeout (`15s`, `30s`, `1m`, `2m`, `5m`, `10m`, `30m`, or `24h Keep Awake`) on the fly.
 * **24-Hour Timeout Boost**: Automatically extends phone screen timeout during mirroring sessions to prevent unwanted sleep and restores your original timeout when the last session closes.
 * **1-Click Clipboard Screenshots**: Capturing a screenshot from Quick Actions or the Companion Toolbar copies the PNG straight to the Windows clipboard and saves a copy to `Pictures\Scrcpy_Screenshots`.
 * **Flicker-Free Windows Subprocess Engine**: Uses `DETACHED_PROCESS` and asynchronous Qt worker threads to eliminate pseudo-console flashes and maintain 60 FPS smooth GUI performance.
 
 ### 📂 13. Two-Way Android File Explorer (`📂 Files` Tab)
-* **Integrated Storage Browser**: Navigate `/sdcard`, `Download`, `DCIM/Camera`, `Pictures`, `Documents`, and `Music` with an editable path bar, live folder filter, folder creation, and `F2` rename.
-* **Drag-and-Drop & Batch Transfers**: Drag files/folders from Windows Explorer directly onto the tab to upload, use **`📁 Upload Folder`**, batch-download selected files/folders with a live progress bar, or delete items.
-* **Live Side Image Preview**: Collapsible **`🖼️ Preview`** pane loads selected phone images asynchronously, displays pixel dimensions and metadata, and offers 1-click **`👁️ Open`** and **`📋 Copy Image`** to clipboard.
+* **Integrated Storage Browser**: Navigate `/sdcard`, `Download`, `DCIM/Camera`, `Pictures`, `Documents`, and `Music` with an editable path bar, live folder filter, folder creation, `F2` rename, and clickable column sorting (`Name`, `Size`, `Modified`, `Type`, defaulting to **Modified — Newest First**).
+* **Drag-and-Drop & Non-Blocking Batch Transfers**: Drag files/folders from Windows Explorer directly onto the tab to upload, use **`📁 Upload Folder`**, and run async batch downloads and deletes (`BatchTransferWorker`) with a live progress bar.
+* **Live Side Image Preview**: Collapsible **`🖼️ Preview`** pane debounces selection changes, decodes/downscales thumbnails off the UI thread (`PreviewLoadWorker`), displays pixel dimensions and metadata, and offers non-blocking **`👁️ Open`** and **`📋 Copy Image`** to clipboard.
 
 ---
 

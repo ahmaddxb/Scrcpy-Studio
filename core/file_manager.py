@@ -3,7 +3,8 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QThread, Qt, Signal
+from PySide6.QtGui import QImage
 
 from core.adb_manager import AdbManager
 
@@ -84,7 +85,7 @@ class BatchTransferWorker(QThread):
         super().__init__(parent)
         self.adb = adb
         self.serial = serial
-        self.mode = mode  # "upload" or "download"
+        self.mode = mode  # "upload", "download", or "delete"
         self.sources = list(sources)
         self.destination = destination
 
@@ -96,15 +97,20 @@ class BatchTransferWorker(QThread):
 
         ok_count = 0
         errors: List[str] = []
+        action_labels = {"upload": "Uploading", "download": "Downloading", "delete": "Deleting"}
+        verb_labels = {"upload": "Uploaded", "download": "Downloaded", "delete": "Deleted"}
+        action = action_labels.get(self.mode, "Processing")
+        verb = verb_labels.get(self.mode, "Processed")
 
         for idx, src in enumerate(self.sources, start=1):
             name = Path(src).name if self.mode == "upload" else src.rstrip("/").split("/")[-1]
-            action = "Uploading" if self.mode == "upload" else "Downloading"
             self.progress_updated.emit(idx - 1, total, f"{action} {name} ({idx}/{total})...")
 
             if self.mode == "upload":
                 dest_dir = self.destination.rstrip("/") + "/"
                 ok, msg = self.adb.push_file(self.serial, src, dest_dir)
+            elif self.mode == "delete":
+                ok, msg = self.adb.delete_remote_path(self.serial, src)
             else:
                 ok, msg = self.adb.pull_file(self.serial, src, self.destination)
 
@@ -114,19 +120,18 @@ class BatchTransferWorker(QThread):
                 errors.append(f"{name}: {msg or 'failed'}")
             self.progress_updated.emit(idx, total, f"Processed {idx}/{total}")
 
-        verb = "Uploaded" if self.mode == "upload" else "Downloaded"
         if ok_count == total:
             self.finished.emit(True, f"{verb} {ok_count} item(s) successfully.")
         elif ok_count > 0:
             self.finished.emit(False, f"{verb} {ok_count}/{total} item(s). Errors: {'; '.join(errors[:2])}")
         else:
-            self.finished.emit(False, f"Transfer failed: {'; '.join(errors[:2])}")
+            self.finished.emit(False, f"Operation failed: {'; '.join(errors[:2])}")
 
 
 class PreviewLoadWorker(QThread):
-    """Background worker to pull a remote image into a local temp cache for side-pane preview."""
+    """Background worker to pull and downscale a remote image off the UI thread."""
 
-    preview_ready = Signal(str, str, str)  # (remote_path, local_path, error_msg)
+    preview_ready = Signal(str, str, object, int, int, str)  # (remote_path, local_path, scaled_qimage, orig_w, orig_h, error_msg)
 
     def __init__(
         self,
@@ -142,6 +147,15 @@ class PreviewLoadWorker(QThread):
         self.remote_path = remote_path
         self.size = size
 
+    def _emit_image(self, local_file: Path):
+        img = QImage(str(local_file))
+        if img.isNull():
+            self.preview_ready.emit(self.remote_path, str(local_file), None, 0, 0, "Could not decode image")
+            return
+        orig_w, orig_h = img.width(), img.height()
+        scaled = img.scaled(480, 480, Qt.KeepAspectRatio, Qt.SmoothTransformation) if (orig_w > 480 or orig_h > 480) else img
+        self.preview_ready.emit(self.remote_path, str(local_file), scaled, orig_w, orig_h, "")
+
     def run(self):
         try:
             cache_dir = Path(tempfile.gettempdir()) / "scrcpy_studio_preview"
@@ -151,13 +165,13 @@ class PreviewLoadWorker(QThread):
             local_file = cache_dir / f"{digest}_{filename}"
 
             if local_file.exists() and self.size > 0 and local_file.stat().st_size == self.size:
-                self.preview_ready.emit(self.remote_path, str(local_file), "")
+                self._emit_image(local_file)
                 return
 
             ok, msg = self.adb.pull_file(self.serial, self.remote_path, str(local_file))
             if ok and local_file.exists():
-                self.preview_ready.emit(self.remote_path, str(local_file), "")
+                self._emit_image(local_file)
             else:
-                self.preview_ready.emit(self.remote_path, "", msg or "Failed to load preview")
+                self.preview_ready.emit(self.remote_path, "", None, 0, 0, msg or "Failed to load preview")
         except Exception as e:
-            self.preview_ready.emit(self.remote_path, "", str(e))
+            self.preview_ready.emit(self.remote_path, "", None, 0, 0, str(e))

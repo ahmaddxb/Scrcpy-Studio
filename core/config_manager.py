@@ -1,10 +1,60 @@
+import base64
+import ctypes
 import json
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+
+class _DPAPIBlob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
+
+
+def protect_secret(plaintext: str) -> str:
+    """Encrypt a secret string using current-user Windows DPAPI and return a base64 token."""
+    if not plaintext or os.name != "nt":
+        return ""
+    raw = plaintext.encode("utf-8")
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DPAPIBlob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)))
+    out_blob = _DPAPIBlob()
+    if not ctypes.windll.crypt32.CryptProtectData(
+        ctypes.byref(in_blob), "ScrcpyStudio", None, None, None, 0x01, ctypes.byref(out_blob)
+    ):
+        return ""
+    try:
+        encrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return "dpapi:" + base64.b64encode(encrypted).decode("ascii")
+    finally:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def unprotect_secret(token: str) -> str:
+    """Decrypt a Windows DPAPI token produced by protect_secret()."""
+    if not token or not token.startswith("dpapi:") or os.name != "nt":
+        return ""
+    try:
+        raw = base64.b64decode(token[6:].encode("ascii"))
+    except Exception:
+        return ""
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DPAPIBlob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)))
+    out_blob = _DPAPIBlob()
+    if not ctypes.windll.crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)
+    ):
+        return ""
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8")
+    finally:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree(out_blob.pbData)
 
 
 def get_project_root() -> Path:
@@ -532,6 +582,39 @@ class ConfigManager:
         """Check if a device has custom settings enabled."""
         profile = self.get_device_profile(serial, hardware_serial=hardware_serial)
         return bool(profile.get("use_custom_settings", False))
+
+    def has_device_unlock_pin(self, serial: str, hardware_serial: str = "") -> bool:
+        """Return True if an encrypted unlock PIN/password is stored for this device."""
+        profile = self.get_device_profile(serial, hardware_serial=hardware_serial)
+        return bool(profile.get("unlock_pin_dpapi", ""))
+
+    def get_device_unlock_pin(self, serial: str, hardware_serial: str = "") -> Tuple[str, bool]:
+        """Return (decrypted_pin, press_enter) for a device."""
+        profile = self.get_device_profile(serial, hardware_serial=hardware_serial)
+        token = profile.get("unlock_pin_dpapi", "")
+        press_enter = bool(profile.get("unlock_pin_press_enter", True))
+        return unprotect_secret(token), press_enter
+
+    def set_device_unlock_pin(
+        self,
+        serial: str,
+        pin: Optional[str],
+        press_enter: bool = True,
+        hardware_serial: str = "",
+    ) -> None:
+        """Store or clear a DPAPI-encrypted lockscreen PIN/password for a device."""
+        if not serial and not hardware_serial:
+            return
+        profile = dict(self.get_device_profile(serial, hardware_serial=hardware_serial))
+        if pin is not None:
+            if pin:
+                token = protect_secret(pin)
+                if token:
+                    profile["unlock_pin_dpapi"] = token
+            else:
+                profile.pop("unlock_pin_dpapi", None)
+        profile["unlock_pin_press_enter"] = bool(press_enter)
+        self.save_device_profile(serial, profile, hardware_serial=hardware_serial)
 
     def set_device_custom_settings(self, serial: str, enabled: bool, hardware_serial: str = "") -> None:
         """Toggle whether a device uses custom overrides vs global settings."""

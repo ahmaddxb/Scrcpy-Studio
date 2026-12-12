@@ -55,10 +55,28 @@ class AdbManager:
             self.adb_bin = "adb"
         else:
             self.adb_bin = str(self.adb_bin)
+        self._sdk_cache: Dict[str, int] = {}
 
     @property
     def adb_path(self) -> str:
         return str(self.adb_bin)
+
+    def get_android_sdk(self, serial: str) -> int:
+        """Query and cache Android SDK API level (ro.build.version.sdk) for a device."""
+        if not serial:
+            return 0
+        if serial in self._sdk_cache:
+            return self._sdk_cache[serial]
+        code, out, _ = self._run_cmd(["-s", serial, "shell", "getprop", "ro.build.version.sdk"], timeout=4)
+        if code == 0 and out:
+            try:
+                sdk = int(out.strip())
+                if sdk > 0:
+                    self._sdk_cache[serial] = sdk
+                    return sdk
+            except ValueError:
+                pass
+        return 0
 
     def _run_cmd(self, args: List[str], timeout: int = 10) -> Tuple[int, str, str]:
         """Execute an ADB command quietly with startupinfo to hide Windows console popup."""
@@ -381,12 +399,100 @@ class AdbManager:
 
         return False, out or err or "Failed to transfer app to display"
 
-    def unlock_device(self, serial: str) -> bool:
-        """Wake up device and dismiss swipe lock screen."""
-        self.send_keyevent(serial, 224)  # WAKEUP
-        self.send_keyevent(serial, 82)   # MENU (unlocks/dismisses keyguard)
+    def get_lock_state(self, serial: str) -> Dict[str, bool]:
+        """Inspect Android keyguard & trust state via ADB (`keyguard_showing`, `device_locked`)."""
+        keyguard_showing = False
+        device_locked = False
+
+        # 1. Check whether lockscreen/keyguard is currently displayed
+        code_pol, out_pol, _ = self._run_cmd(["-s", serial, "shell", "dumpsys", "window", "policy"], timeout=4)
+        if code_pol == 0 and out_pol:
+            m_legacy = re.search(r"(?:mShowingLockscreen|isStatusBarKeyguard)=(true|false)", out_pol, re.IGNORECASE)
+            if m_legacy:
+                keyguard_showing = m_legacy.group(1).lower() == "true"
+            else:
+                in_kg_block = False
+                kg_indent = 0
+                for line in out_pol.splitlines():
+                    stripped = line.lstrip()
+                    indent = len(line) - len(stripped)
+                    if stripped.startswith("KeyguardServiceDelegate"):
+                        in_kg_block = True
+                        kg_indent = indent
+                        continue
+                    if in_kg_block:
+                        if stripped and indent <= kg_indent:
+                            break
+                        m_show = re.match(r"^showing=(true|false)", stripped, re.IGNORECASE)
+                        if m_show:
+                            keyguard_showing = m_show.group(1).lower() == "true"
+                            break
+
+        # 2. Check whether the active user currently requires credential/PIN unlock
+        code_tr, out_tr, _ = self._run_cmd(["-s", serial, "shell", "dumpsys", "trust"], timeout=4)
+        if code_tr == 0 and out_tr:
+            user_lines = [l for l in out_tr.splitlines() if "User " in l and ("(current)" in l or "(id=0" in l)]
+            target_line = next((l for l in user_lines if "(current)" in l), user_lines[0] if user_lines else "")
+            if target_line:
+                m_locked = re.search(r"deviceLocked=([01])", target_line)
+                if m_locked:
+                    device_locked = m_locked.group(1) == "1"
+                else:
+                    m_trust = re.search(r"trustState=([A-Z_]+)", target_line)
+                    if m_trust:
+                        device_locked = m_trust.group(1) != "TRUSTED"
+
+        return {"keyguard_showing": keyguard_showing, "device_locked": device_locked}
+
+    def unlock_device_smart(self, serial: str, pin: str = "", press_enter: bool = True) -> Tuple[bool, str]:
+        """Wake screen, inspect lock state, and swipe or enter PIN only when actually needed."""
+        self.send_keyevent(serial, 224)  # KEYCODE_WAKEUP
+        time.sleep(0.25)
+
+        state = self.get_lock_state(serial)
+        keyguard_showing = state["keyguard_showing"]
+        device_locked = state["device_locked"]
+
+        if not keyguard_showing and not device_locked:
+            return True, "Already unlocked (screen woken)"
+
+        if keyguard_showing and not device_locked:
+            self._run_cmd(["-s", serial, "shell", "wm", "dismiss-keyguard"], timeout=3)
+            self._run_cmd(["-s", serial, "shell", "input", "swipe", "500", "1500", "500", "400", "200"], timeout=3)
+            return True, "Dismissed swipe / Extend Unlock screen"
+
+        # device_locked is True: reveal PIN pad first
+        self._run_cmd(["-s", serial, "shell", "wm", "dismiss-keyguard"], timeout=3)
         self._run_cmd(["-s", serial, "shell", "input", "swipe", "500", "1500", "500", "400", "200"], timeout=3)
-        return True
+
+        if not pin:
+            return True, "Device requires PIN (set one in Device Profile)"
+
+        time.sleep(0.45)
+
+        # Re-check in case face/smart unlock unlocked the phone while waking
+        post_state = self.get_lock_state(serial)
+        if not post_state["device_locked"]:
+            return True, "Unlocked automatically before PIN entry"
+
+        if pin.isdigit():
+            # KEYCODE_0 = 7 .. KEYCODE_9 = 16; reliable on Samsung One UI & stock lockscreens
+            codes = [str(7 + int(d)) for d in pin]
+            if press_enter:
+                codes.append("66")  # KEYCODE_ENTER
+            code, _, _ = self._run_cmd(["-s", serial, "shell", "input", "keyevent", *codes], timeout=6)
+            ok = code == 0
+            return ok, "Sent encrypted PIN unlock" if ok else "Failed to send PIN unlock"
+
+        ok = self.send_text(serial, pin)
+        if ok and press_enter:
+            self.send_keyevent(serial, 66)
+        return ok, "Sent encrypted password unlock" if ok else "Failed to send password unlock"
+
+    def unlock_device(self, serial: str, pin: str = "", press_enter: bool = True) -> bool:
+        """Wake up device and intelligently unlock (swipe or encrypted PIN based on lock state)."""
+        ok, _ = self.unlock_device_smart(serial, pin=pin, press_enter=press_enter)
+        return ok
 
     def install_apk(self, serial: str, apk_path: str) -> Tuple[bool, str]:
         """Install APK with replace (-r) option."""

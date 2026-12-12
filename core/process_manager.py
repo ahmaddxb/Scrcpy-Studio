@@ -151,7 +151,12 @@ class ProcessManager(QObject):
             else:
                 args.append("--new-display")
 
-        if settings.get("no_vd_system_decorations", False):
+        need_no_decor = bool(settings.get("no_vd_system_decorations", False))
+        if not need_no_decor and settings.get("new_display", False):
+            adb_mgr = getattr(self, "adb", None)
+            if adb_mgr is not None and adb_mgr.get_android_sdk(serial) >= 37:
+                need_no_decor = True
+        if need_no_decor and "--no-vd-system-decorations" not in args:
             args.append("--no-vd-system-decorations")
 
         ime_policy = str(settings.get("display_ime_policy", "")).strip()

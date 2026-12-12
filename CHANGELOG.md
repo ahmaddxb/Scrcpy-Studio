@@ -2,6 +2,16 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.19] - 2026-12-12
+
+### Added
+- **Smart 1-Click Encrypted PIN / Password Unlock**: Added per-device lockscreen PIN/password storage encrypted with current-user Windows DPAPI (`protect_secret` / `unprotect_secret` in `core/config_manager.py`), configurable inside **⚙️ Device Profile** (`DeviceProfileDialog`) with an optional *Press Enter* toggle. `AdbManager.get_lock_state()` inspects `dumpsys window policy` and `dumpsys trust` so **`🔓 Unlock`** wakes only if already unlocked, swipes only for Extend Unlock / swipe screens, and re-verifies `deviceLocked=1` before sending numeric keyevents (`KEYCODE_0`–`KEYCODE_9` + optional `ENTER`).
+- **File Explorer Clickable Column Sorting**: Click `Name`, `Size`, `Modified`, or `Type` headers to sort with true numeric byte size, chronological date order, folder-first grouping, and **Modified (Newest First)** as the default sort.
+
+### Fixed
+- **Android 17 (API 37) + Scrcpy v5.1 Virtual Display Cloning**: Added cached `get_android_sdk()` in `core/adb_manager.py` and automatically pass `--no-vd-system-decorations` for `--new-display` sessions on Android 17+ in `core/process_manager.py`, preventing scrcpy v5.1 (`#7055`) from creating `canHostTasks false` mirrored windows instead of independent virtual displays.
+- **File Explorer UI Hangs (`Application Hang`)**: Moved multi-file deletes to async `BatchTransferWorker(mode="delete")`, added 250 ms selection preview debouncing, moved JPEG decoding/downscaling (`480×480`) off the GUI thread in `PreviewLoadWorker`, and launched PC file previews via background daemon threads.
+
 ## [v1.0.18] - 2026-12-09
 
 ### Added

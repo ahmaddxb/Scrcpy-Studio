@@ -33,8 +33,10 @@ class DeviceProfileDialog(QDialog):
 
         alias = self.config.get_device_alias(self.serial, fallback=self.serial, hardware_serial=self.hw_serial)
         self.setWindowTitle(f"Device Profile — {alias}")
-        self.setFixedSize(520, 530)
+        self.setFixedSize(520, 640)
         self.setModal(True)
+        self._pin_cleared = False
+        self._has_saved_pin = False
 
         self._setup_ui()
         self._load_values()
@@ -129,6 +131,35 @@ class DeviceProfileDialog(QDialog):
             self.combo_display.addItem(lbl, val)
         c_layout.addWidget(self.combo_display)
 
+        # Lockscreen PIN / Password (DPAPI Encrypted)
+        lbl_pin = QLabel("Lockscreen PIN / Password (Windows DPAPI Encrypted):")
+        lbl_pin.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;")
+        c_layout.addWidget(lbl_pin)
+
+        pin_row = QHBoxLayout()
+        pin_row.setSpacing(8)
+        self.edit_pin = QLineEdit()
+        self.edit_pin.setFixedHeight(34)
+        self.edit_pin.setEchoMode(QLineEdit.Password)
+        self.edit_pin.setPlaceholderText("Optional — enables 1-click PIN unlock")
+        self.edit_pin.setStyleSheet(
+            "QLineEdit { background-color: #1E222D; color: #F8FAFC; border: 1px solid #334155; border-radius: 6px; padding: 4px 10px; font-size: 13px; }"
+            "QLineEdit:focus { border-color: #38BDF8; }"
+        )
+        pin_row.addWidget(self.edit_pin, 1)
+
+        self.btn_clear_pin = QPushButton("Clear")
+        self.btn_clear_pin.setFixedHeight(34)
+        self.btn_clear_pin.setFixedWidth(68)
+        self.btn_clear_pin.setCursor(Qt.PointingHandCursor)
+        self.btn_clear_pin.clicked.connect(self._on_clear_pin)
+        pin_row.addWidget(self.btn_clear_pin)
+        c_layout.addLayout(pin_row)
+
+        self.chk_pin_enter = QCheckBox("Press Enter after entering PIN (uncheck if auto-confirm is on)")
+        self.chk_pin_enter.setStyleSheet("QCheckBox { color: #94A3B8; font-size: 11px; } QCheckBox::indicator { width: 14px; height: 14px; }")
+        c_layout.addWidget(self.chk_pin_enter)
+
         c_layout.addSpacing(4)
 
         # Checkbox 1: Independent Settings
@@ -196,6 +227,23 @@ class DeviceProfileDialog(QDialog):
         self.chk_custom_settings.setChecked(self.profile.get("use_custom_settings", True))
         self.chk_pinned.setChecked(self.config.is_pinned(self.serial))
 
+        # Encrypted Unlock PIN state
+        self._has_saved_pin = self.config.has_device_unlock_pin(self.serial, hardware_serial=self.hw_serial)
+        _, press_enter = self.config.get_device_unlock_pin(self.serial, hardware_serial=self.hw_serial)
+        self.edit_pin.clear()
+        self.edit_pin.setPlaceholderText(
+            "••••••••  (Saved encrypted — type new PIN to replace)" if self._has_saved_pin else "Optional — enables 1-click PIN unlock"
+        )
+        self.btn_clear_pin.setVisible(self._has_saved_pin)
+        self.chk_pin_enter.setChecked(press_enter)
+
+    def _on_clear_pin(self):
+        self._pin_cleared = True
+        self._has_saved_pin = False
+        self.edit_pin.clear()
+        self.edit_pin.setPlaceholderText("PIN will be cleared on Save")
+        self.btn_clear_pin.setVisible(False)
+
     def _save_profile(self):
         alias = self.edit_alias.text().strip()
         # If user leaves empty or puts raw serial, fallback to hardware display name
@@ -218,6 +266,20 @@ class DeviceProfileDialog(QDialog):
 
         self.config.save_device_profile(self.serial, self.profile, hardware_serial=self.hw_serial)
         self.config.set_device_alias(self.serial, alias, hardware_serial=self.hw_serial)
+
+        typed_pin = self.edit_pin.text()
+        if typed_pin:
+            pin_arg = typed_pin
+        elif self._pin_cleared:
+            pin_arg = ""
+        else:
+            pin_arg = None
+        self.config.set_device_unlock_pin(
+            self.serial,
+            pin_arg,
+            press_enter=self.chk_pin_enter.isChecked(),
+            hardware_serial=self.hw_serial,
+        )
 
         # Handle Pin
         if is_pinned:

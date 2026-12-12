@@ -1,4 +1,5 @@
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -144,6 +145,7 @@ class QuickActionBar(QFrame):
 
         # Row 0: Screen & Power State (Unlock, Wake Up, Screen On, Screen Off)
         self.btn_unlock = self._create_btn("🔓 Unlock", self._unlock_device)
+        self.btn_unlock.setToolTip("Wake screen and unlock (uses saved encrypted PIN if set in Device Profile)")
         self.btn_wake = self._create_btn("⚡ Wake Up", self._wake_up_device)
         self.btn_screen_on = self._create_btn("📱 Screen On", self._turn_screen_on)
         self.btn_screen_on.setToolTip("Scrcpy: Turn physical device display ON (Alt+Shift+O)")
@@ -228,9 +230,15 @@ class QuickActionBar(QFrame):
     def _unlock_device(self):
         if not self.selected_serial:
             return
-        ok = self.adb.unlock_device(self.selected_serial)
-        if ok:
-            self.action_triggered.emit("Unlock", f"Sent wake & unlock swipe to {self.selected_serial}")
+        serial = self.selected_serial
+        pin, press_enter = self.config.get_device_unlock_pin(serial) if self.config else ("", True)
+
+        def _worker():
+            ok, status_msg = self.adb.unlock_device_smart(serial, pin=pin, press_enter=press_enter)
+            if ok:
+                self.action_triggered.emit("Unlock", f"{status_msg} ({serial})")
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _create_btn(self, text: str, callback, icon: Optional[QIcon] = None) -> QPushButton:
         btn = QPushButton(text)
