@@ -1,10 +1,13 @@
+import ctypes
+import ctypes.wintypes
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QRect, QThread, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -101,6 +104,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Scrcpy Studio {APP_VERSION} — Android Control & Mirroring")
         self.setMinimumSize(1180, 720)
 
+        # Match native window palette to dark theme so display-wake redraws never flash white
+        dark_palette = self.palette()
+        dark_palette.setColor(QPalette.Window, QColor("#121318"))
+        dark_palette.setColor(QPalette.Base, QColor("#121318"))
+        self.setPalette(dark_palette)
+        self.setAutoFillBackground(True)
+
         # Responsive larger default size & load remembered window size
         screen = QApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else None
@@ -141,10 +151,26 @@ class MainWindow(QMainWindow):
         self._geom_save_timer.setInterval(1000)
         self._geom_save_timer.timeout.connect(self._save_window_geometry)
 
+        # Display-wake / High-DPI backing-store recovery (fixes small UI + white fill after monitor sleep)
+        self._recovering_display = False
+        self._window_handle_connected = False
+        self._connected_screens = set()
+        self._pending_display_reason = ""
+        self._display_recovery_logged = False
+        self._display_recovery_timer = QTimer(self)
+        self._display_recovery_timer.setSingleShot(True)
+        self._display_recovery_timer.setInterval(350)
+        self._display_recovery_timer.timeout.connect(self._perform_display_recovery)
+        self._display_recovery_followup = QTimer(self)
+        self._display_recovery_followup.setSingleShot(True)
+        self._display_recovery_followup.setInterval(1200)
+        self._display_recovery_followup.timeout.connect(self._perform_display_recovery)
+
         if saved_max:
             self.showMaximized()
 
         self._setup_ui()
+        self._setup_display_recovery()
         self._update_header_runtime_status()
         self._setup_tray_icon()
         self._wire_signals()
@@ -1628,12 +1654,145 @@ class MainWindow(QMainWindow):
             else:
                 self._restore_from_tray()
 
+    def _setup_display_recovery(self):
+        """Connect Qt screen/DPI change signals to recover from Windows monitor sleep desync."""
+        app = QApplication.instance()
+        if not app:
+            return
+        app.screenAdded.connect(self._on_screen_added)
+        app.primaryScreenChanged.connect(lambda _scr: self._schedule_display_recovery("primaryScreenChanged"))
+        for scr in app.screens():
+            self._watch_screen(scr)
+
+    def _watch_screen(self, screen):
+        if screen is None:
+            return
+        sid = id(screen)
+        if sid in self._connected_screens:
+            return
+        self._connected_screens.add(sid)
+        try:
+            screen.logicalDotsPerInchChanged.connect(lambda _dpi: self._schedule_display_recovery("DPI changed"))
+            screen.physicalDotsPerInchChanged.connect(lambda _dpi: self._schedule_display_recovery("physical DPI changed"))
+            screen.geometryChanged.connect(lambda _geo: self._schedule_display_recovery("screen geometry changed"))
+            screen.destroyed.connect(lambda _obj=None, k=sid: self._connected_screens.discard(k))
+        except Exception:
+            pass
+
+    def _on_screen_added(self, screen):
+        self._watch_screen(screen)
+        self._schedule_display_recovery("screenAdded")
+
+    def _schedule_display_recovery(self, reason: str = "display change"):
+        """Debounce backing-store/DPI recovery after monitor wake or display topology changes."""
+        if not self.isVisible() or self.isMinimized():
+            return
+        self._pending_display_reason = reason
+        self._display_recovery_logged = False
+        self._display_recovery_timer.start()
+        self._display_recovery_followup.start()
+
+    def _perform_display_recovery(self):
+        """Force Qt QBackingStore & Win32 frame to re-sync DPI and size after monitor wake."""
+        if self._recovering_display or not self.isVisible() or self.isMinimized():
+            return
+
+        self._recovering_display = True
+        scheduled_nudge = False
+        try:
+            self._ensure_healthy_window_geometry()
+            if not self._display_recovery_logged and hasattr(self, "log_viewer"):
+                self._display_recovery_logged = True
+                reason = self._pending_display_reason or "display change"
+                dpr = self.devicePixelRatioF()
+                self._append_log(
+                    "Display",
+                    f"Display/DPI recovery triggered ({reason}) — refreshed window ({self.width()}x{self.height()} @ {dpr:.2g}x)",
+                )
+
+            if sys.platform == "win32":
+                try:
+                    hwnd = int(self.winId())
+                    user32 = ctypes.windll.user32
+                    SWP_NOMOVE = 0x0002
+                    SWP_NOSIZE = 0x0001
+                    SWP_NOZORDER = 0x0004
+                    SWP_NOACTIVATE = 0x0010
+                    SWP_FRAMECHANGED = 0x0020
+                    user32.SetWindowPos(
+                        hwnd, 0, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    )
+                    RDW_INVALIDATE = 0x0001
+                    RDW_ERASE = 0x0004
+                    RDW_ALLCHILDREN = 0x0080
+                    RDW_UPDATENOW = 0x0100
+                    RDW_FRAME = 0x0400
+                    user32.RedrawWindow(
+                        hwnd, None, None,
+                        RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                    )
+                except Exception:
+                    pass
+
+            if not self.isMaximized():
+                orig_w, orig_h = self.width(), self.height()
+                if orig_w >= 1180 and orig_h >= 720:
+                    # 1px resize nudge forces Qt 6 to recreate its QBackingStore at the restored DPI
+                    self.resize(orig_w + 1, orig_h)
+                    QTimer.singleShot(30, lambda w=orig_w, h=orig_h: self._finish_display_nudge(w, h))
+                    scheduled_nudge = True
+                    return
+
+            if self.centralWidget():
+                self.centralWidget().updateGeometry()
+            if self.layout():
+                self.layout().invalidate()
+                self.layout().activate()
+            self.update()
+            self.repaint()
+        finally:
+            if not scheduled_nudge:
+                self._recovering_display = False
+
+    def _finish_display_nudge(self, orig_w: int, orig_h: int):
+        try:
+            if self.isVisible() and not self.isMaximized() and not self.isMinimized():
+                self.resize(orig_w, orig_h)
+            if self.centralWidget():
+                self.centralWidget().updateGeometry()
+            if self.layout():
+                self.layout().invalidate()
+                self.layout().activate()
+            self.update()
+            self.repaint()
+        finally:
+            self._recovering_display = False
+
+    def nativeEvent(self, eventType, message):
+        if sys.platform == "win32" and bytes(eventType) == b"windows_generic_MSG":
+            try:
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                # WM_DISPLAYCHANGE (0x007E), WM_DPICHANGED (0x02E0), WM_WTSSESSION_CHANGE (0x02B1)
+                if msg.message == 0x007E:
+                    self._schedule_display_recovery("WM_DISPLAYCHANGE")
+                elif msg.message == 0x02E0:
+                    self._schedule_display_recovery("WM_DPICHANGED")
+                elif msg.message == 0x02B1:
+                    self._schedule_display_recovery("WM_WTSSESSION_CHANGE")
+                # WM_POWERBROADCAST (0x0218): resume or monitor power state change
+                elif msg.message == 0x0218 and msg.wParam in (0x0007, 0x0012, 0x8013):
+                    self._schedule_display_recovery("WM_POWERBROADCAST")
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
+
     def _ensure_healthy_window_geometry(self):
         """Guard against Windows DPMS sleep/display-disconnect resizing the window to squashed dimensions."""
         if self.isMaximized():
             return
 
-        screen = QApplication.primaryScreen()
+        screen = self.screen() or QApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else None
         max_avail_w = (avail.width() - 40) if avail else 1920
         max_avail_h = (avail.height() - 60) if avail else 1080
@@ -1652,6 +1811,12 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not self._window_handle_connected and self.windowHandle() is not None:
+            self._window_handle_connected = True
+            try:
+                self.windowHandle().screenChanged.connect(lambda _scr: self._schedule_display_recovery("window screenChanged"))
+            except Exception:
+                pass
         self._ensure_healthy_window_geometry()
 
     def changeEvent(self, event):
@@ -1676,6 +1841,8 @@ class MainWindow(QMainWindow):
 
     def moveEvent(self, event):
         super().moveEvent(event)
+        if getattr(self, "_recovering_display", False):
+            return
         if not self.isMaximized() and not self.isMinimized() and self.isVisible():
             self._last_normal_x = self.x()
             self._last_normal_y = self.y()
@@ -1684,6 +1851,8 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if getattr(self, "_recovering_display", False):
+            return
         # Only record user-chosen dimensions that are healthy, ignoring temporary sleep/DPMS collapsing
         if not self.isMaximized() and not self.isMinimized() and self.isVisible():
             if self.width() >= 1180 and self.height() >= 720:

@@ -2,6 +2,11 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.20] - 2026-12-26
+
+### Fixed
+- **Monitor Sleep / High-DPI White-Fill Rendering Bug**: Added a display-wake and High-DPI backing-store recovery handler in `ui/main_window.py` (`_setup_display_recovery`, `_perform_display_recovery`, `nativeEvent`) that hooks Qt screen/DPI signals (`screenAdded`, `primaryScreenChanged`, `screenChanged`, `logicalDotsPerInchChanged`, `geometryChanged`) and Win32 display/power messages (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_WTSSESSION_CHANGE`, `WM_POWERBROADCAST`), forces a debounced Win32 frame redraw + 1 px resize nudge (without touching saved geometry) so Qt 6 rebuilds its `QBackingStore` cleanly after monitor deep sleep, sets a matching `#121318` dark window palette to avoid white flashes, and logs recovery events in the **Logs** tab.
+
 ## [v1.0.19] - 2026-12-12
 
 ### Added
