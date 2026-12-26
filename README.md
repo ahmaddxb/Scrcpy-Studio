@@ -27,7 +27,7 @@
 * **Natural Win32 Z-Order**: Bound via `GWLP_HWNDPARENT` so the toolbar naturally matches Scrcpy's exact Z-order and never hovers over other desktop applications.
 * **High-DPI Vector Navigation Icons**: Crisp SVG icons for **Recents** (`lsicon:menu-endways-filled`), **Home** (`akar-icons:square`), and **Back** (`akar-icons:chevron-left`).
 * **Smooth Fade-In Tooltips**: 1.0s hover delay with smooth cubic opacity fade-in transition next to each button.
-* **1-Click Controls**: Screen on/off, smart encrypted PIN unlock, wake, power, instant clipboard screenshots, volume, app pull, and collapsible handle.
+* **1-Click Controls**: Screen on/off, smart encrypted PIN unlock, wake, power, instant clipboard screenshots, volume, **rotate screen** (`Alt+R`), **always-on-top pin toggle**, **left/right edge docking**, app pull, and collapsible handle.
 
 ### ⭐ 4. Favorite Apps Dock & Live Icon Extraction
 * **Authentic App Logos**: Dual-engine extractor pulls launcher icons directly from device APKs via ADB (`exec-out unzip`) with HD Google Play Store metadata fallback.
@@ -43,7 +43,7 @@
 * **Hardware Serial Profile Persistence**: All custom settings, presets, and friendly aliases are strictly tied to permanent hardware serials (`ro.serialno`), preventing lost configurations across IP/port changes.
 * **Subnet & mDNS Network Scanner**: High-speed parallel priority + mDNS discovery and 250ms subnet sweeps across `/24` or `/22` networks.
 * **1-Click USB to Wireless (`📡 TCP 5555`)**: Switch any USB-connected device to wireless ADB port `5555` and auto-connect over Wi-Fi/LAN in one click so you can unplug USB immediately.
-* **Persistent Pinned Devices**: Pin frequently used USB/Wi-Fi/LAN devices with configurable auto-reconnect on startup and permanent offline badge memory.
+* **Persistent Pinned Devices & Background Auto-Reconnect**: Pin frequently used USB/Wi-Fi/LAN devices with permanent offline badge memory, startup reconnect, and a quiet 15-second background reconnect loop (`_bg_reconnect_timer`) that automatically reconnects offline pinned wireless endpoints without duplicate workers.
 
 ### ↕️ 7. Dynamic Device Cards Ordering & Reordering
 * **In-Place Reordering Controls**: Move connected and pinned device cards up or down instantly using dedicated `▲` / `▼` header buttons or right-click context menu actions (`⬆️ Move Up in List`, `⬇️ Move Down in List`).
@@ -55,6 +55,7 @@
 * **Generous Default Dimensions**: Default launch size set to `1380×900` with automatic screen boundary safety clamping for high-DPI scaling and compact laptop displays.
 * **Uncramped Device Scroll Area**: Maximum scroll height expanded from 360px to 520px, displaying up to 4 devices simultaneously with zero unnecessary vertical scrollbars.
 * **Window State & Position Persistence**: Automatically records user-resized window width, height, `(x, y)` screen position (validated across multi-monitor setups), and maximized state in `config.json` with debounced saving and restores them upon restart.
+* **Monitor Sleep / High-DPI Recovery**: Hooks Qt screen/DPI change signals and Win32 display/power messages (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_WTSSESSION_CHANGE`, `WM_POWERBROADCAST`) to rebuild Qt's `QBackingStore` cleanly after monitor deep sleep—eliminating small-UI + white-fill redraw bugs without touching saved geometry.
 
 ### 🔔 9. Windows System Tray, Single-Instance Guard & Desktop Shortcuts
 * **Single-Instance App Guard**: Launching Scrcpy Studio while already running in the tray or desktop automatically focuses and restores the existing window instead of opening duplicate instances.
@@ -86,8 +87,8 @@
 * **Flicker-Free Windows Subprocess Engine**: Uses `DETACHED_PROCESS` and asynchronous Qt worker threads to eliminate pseudo-console flashes and maintain 60 FPS smooth GUI performance.
 
 ### 📂 13. Two-Way Android File Explorer (`📂 Files` Tab)
-* **Integrated Storage Browser**: Navigate `/sdcard`, `Download`, `DCIM/Camera`, `Pictures`, `Documents`, and `Music` with an editable path bar, live folder filter, folder creation, `F2` rename, and clickable column sorting (`Name`, `Size`, `Modified`, `Type`, defaulting to **Modified — Newest First**).
-* **Drag-and-Drop & Non-Blocking Batch Transfers**: Drag files/folders from Windows Explorer directly onto the tab to upload, use **`📁 Upload Folder`**, and run async batch downloads and deletes (`BatchTransferWorker`) with a live progress bar.
+* **Integrated Storage Browser**: Navigate `/sdcard`, `Download`, `DCIM/Camera`, `Pictures`, `Documents`, and `Music` with a **clickable breadcrumb bar** (`/ › sdcard › DCIM › Camera`), editable path bar, live folder filter, folder creation, `F2` rename, and clickable column sorting (`Name`, `Size`, `Modified`, `Type`, defaulting to **Modified — Newest First**).
+* **Drag-and-Drop & Non-Blocking Batch Transfers**: Drag files/folders from Windows Explorer directly onto the tab to upload, use **`📁 Upload Folder`**, 1-click **`📥 Save to Downloads`** (saves directly to `~/Downloads`), and run async batch downloads and deletes (`BatchTransferWorker`) with a live progress bar.
 * **Live Side Image Preview**: Collapsible **`🖼️ Preview`** pane debounces selection changes, decodes/downscales thumbnails off the UI thread (`PreviewLoadWorker`), displays pixel dimensions and metadata, and offers non-blocking **`👁️ Open`** and **`📋 Copy Image`** to clipboard.
 
 ---
