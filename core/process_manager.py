@@ -343,6 +343,7 @@ class ProcessManager(QObject):
         Send Scrcpy native live shortcut to active mirroring window.
         - 'screen_off': Alt + O (MOD + o -> SurfaceControl.POWER_MODE_OFF, keeps mirroring alive)
         - 'screen_on': Alt + Shift + O (MOD + Shift + o -> SurfaceControl.POWER_MODE_NORMAL)
+        - 'rotate': Alt + R (MOD + r -> Rotate device screen)
         """
         if os.name != "nt":
             return False
@@ -392,6 +393,7 @@ class ProcessManager(QObject):
                 VK_MENU = 0x12     # Alt
                 VK_SHIFT = 0x10    # Shift
                 VK_O = 0x4F        # 'O'
+                VK_R = 0x52        # 'R'
                 KEYEVENTF_KEYUP = 0x0002
 
                 for hwnd in matching_hwnds:
@@ -408,6 +410,13 @@ class ProcessManager(QObject):
                         time.sleep(0.02)
                         user32.keybd_event(VK_O, 0, KEYEVENTF_KEYUP, 0)
                         user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0)
+                        user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+                    elif action == "rotate":
+                        # Alt + R (Scrcpy Rotate Device Screen)
+                        user32.keybd_event(VK_MENU, 0, 0, 0)
+                        user32.keybd_event(VK_R, 0, 0, 0)
+                        time.sleep(0.02)
+                        user32.keybd_event(VK_R, 0, KEYEVENTF_KEYUP, 0)
                         user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
                     else:
                         # Alt + O (Scrcpy Screen Off / POWER_MODE_OFF)

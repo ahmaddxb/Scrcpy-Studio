@@ -213,6 +213,8 @@ class CompanionToolBar(QWidget):
         self.is_collapsed: bool = False
         self._is_closed_by_user: bool = False
         self._last_win_rect: Optional[tuple] = None
+        saved_side = self.config.get("companion_dock_side", "right") if self.config else "right"
+        self.dock_side: str = "left" if str(saved_side).lower() == "left" else "right"
 
         # Configure Frameless Tool window (Z-order is tied to Scrcpy owner window)
         self.setWindowFlags(
@@ -272,6 +274,11 @@ class CompanionToolBar(QWidget):
             QPushButton.companionBtn:pressed {
                 background-color: rgba(56, 189, 248, 0.4);
                 color: #FFFFFF;
+            }
+            QPushButton.companionBtn:checked {
+                background-color: rgba(56, 189, 248, 0.28);
+                color: #38BDF8;
+                border: 1px solid rgba(56, 189, 248, 0.75);
             }
             QPushButton.companionBtnToggle {
                 background-color: #161B26;
@@ -377,7 +384,23 @@ class CompanionToolBar(QWidget):
 
         self.actions_layout.addWidget(self._create_divider())
 
-        # 4. Pull active app / Close toolbar
+        # 4. Window / Utility Controls (Rotate, Pin On Top, Switch Dock Side, Pull App, Close)
+        self.btn_rotate = self._create_btn(
+            "🔄",
+            "🔄 Rotate Screen\nRotate device screen orientation (Scrcpy Alt+R)",
+            self._rotate_screen,
+        )
+        self.btn_pin_top = self._create_btn(
+            "📌",
+            "📌 Always On Top\nPin or unpin this Scrcpy window above other windows",
+            self._toggle_always_on_top,
+        )
+        self.btn_pin_top.setCheckable(True)
+        self.btn_dock_side = self._create_btn(
+            "⇄",
+            "⇄ Switch Dock Side\nDock companion toolbar on the left or right edge of the Scrcpy window",
+            self._toggle_dock_side,
+        )
         self.btn_pull = self._create_btn("🔀", "🔀 Move to PC\nTransfer active phone app to dedicated PC Virtual Display window", self._pull_active_app)
         self.btn_close = self._create_btn("✖", "✖ Close Toolbar\nClose this floating companion toolbar", self.close_toolbar)
         self.btn_close.setStyleSheet(
@@ -385,12 +408,16 @@ class CompanionToolBar(QWidget):
             "QPushButton:hover { background-color: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.5); }"
         )
 
+        self.actions_layout.addWidget(self.btn_rotate)
+        self.actions_layout.addWidget(self.btn_pin_top)
+        self.actions_layout.addWidget(self.btn_dock_side)
         self.actions_layout.addWidget(self.btn_pull)
         self.actions_layout.addWidget(self.btn_close)
 
         self.btn_layout.addWidget(self.actions_widget)
         root_layout.addWidget(self.container)
 
+        self._update_collapse_arrow()
         self.setFixedWidth(46)
         self.adjustSize()
 
@@ -432,16 +459,21 @@ class CompanionToolBar(QWidget):
         div.setProperty("class", "companionDivider")
         return div
 
+    def _update_collapse_arrow(self):
+        if self.dock_side == "left":
+            self.btn_collapse.setText("◀" if self.is_collapsed else "▶")
+        else:
+            self.btn_collapse.setText("▶" if self.is_collapsed else "◀")
+
     def _toggle_collapse(self):
         self.is_collapsed = not self.is_collapsed
         self.actions_widget.setVisible(not self.is_collapsed)
+        self._update_collapse_arrow()
         if self.is_collapsed:
-            self.btn_collapse.setText("▶")
             self.collapse_filter.tooltip = "Expand Toolbar"
             self.btn_collapse.setFixedSize(24, 20)
             self.setFixedSize(36, 32)
         else:
-            self.btn_collapse.setText("◀")
             self.collapse_filter.tooltip = "Collapse Toolbar"
             self.btn_collapse.setFixedSize(32, 18)
             self.setMinimumSize(0, 0)
@@ -525,6 +557,16 @@ class CompanionToolBar(QWidget):
                 user32.SetWindowLongPtrW(int(self.winId()), GWLP_HWNDPARENT, owner_hwnd)
             else:
                 user32.SetWindowLongW(int(self.winId()), GWLP_HWNDPARENT, owner_hwnd)
+
+            # Sync initial Always-On-Top button state from Scrcpy window style
+            GWL_EXSTYLE = -20
+            WS_EX_TOPMOST = 0x00000008
+            ex_style = user32.GetWindowLongW(owner_hwnd, GWL_EXSTYLE)
+            is_topmost = bool(ex_style & WS_EX_TOPMOST)
+            if hasattr(self, "btn_pin_top"):
+                self.btn_pin_top.blockSignals(True)
+                self.btn_pin_top.setChecked(is_topmost)
+                self.btn_pin_top.blockSignals(False)
         except Exception:
             pass
 
@@ -587,14 +629,20 @@ class CompanionToolBar(QWidget):
 
         screen_geo = screen.geometry() if screen else None
         bar_width = self.width() or 46
-        bar_height = self.sizeHint().height() or 380
+        bar_height = self.sizeHint().height() or 460
 
-        target_x = log_right + 2
         target_y = log_top  # Align flush with top of mirror window
 
-        # If placed off-screen on the right, snap to left edge instead
-        if screen_geo and (target_x + bar_width > screen_geo.right()):
+        if self.dock_side == "left":
             target_x = log_left - bar_width - 2
+            # If pushed off-screen on the left, snap to right edge instead
+            if screen_geo and target_x < screen_geo.left():
+                target_x = log_right + 2
+        else:
+            target_x = log_right + 2
+            # If placed off-screen on the right, snap to left edge instead
+            if screen_geo and (target_x + bar_width > screen_geo.right()):
+                target_x = log_left - bar_width - 2
 
         # Ensure vertical bounds stay within visible screen
         if screen_geo:
@@ -660,6 +708,45 @@ class CompanionToolBar(QWidget):
                 self.action_triggered.emit("Screenshot", f"Saved screenshot to {filepath}")
         except Exception as e:
             self.action_triggered.emit("Screenshot", f"Failed to save screenshot: {e}")
+
+    def _rotate_screen(self):
+        ok = self.process_manager.send_scrcpy_shortcut(self.serial, "rotate")
+        msg = f"Sent Scrcpy Rotate (Alt+R) to {self.serial}" if ok else "Failed to send Rotate shortcut"
+        self.action_triggered.emit("Rotate", msg)
+
+    def _toggle_always_on_top(self):
+        want_top = self.btn_pin_top.isChecked()
+        if os.name != "nt":
+            return
+        if not self.target_hwnd:
+            self._find_target_hwnd()
+        if not self.target_hwnd:
+            self.btn_pin_top.blockSignals(True)
+            self.btn_pin_top.setChecked(not want_top)
+            self.btn_pin_top.blockSignals(False)
+            self.action_triggered.emit("Always On Top", "Could not locate active Scrcpy window")
+            return
+        try:
+            user32 = ctypes.windll.user32
+            HWND_TOPMOST = -1
+            HWND_NOTOPMOST = -2
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOACTIVATE = 0x0010
+            flag = HWND_TOPMOST if want_top else HWND_NOTOPMOST
+            user32.SetWindowPos(self.target_hwnd, flag, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            state_txt = "Pinned Always-On-Top" if want_top else "Unpinned Always-On-Top"
+            self.action_triggered.emit("Always On Top", f"{state_txt} for {self.serial}")
+        except Exception as e:
+            self.action_triggered.emit("Always On Top", f"Failed to toggle Always-On-Top: {e}")
+
+    def _toggle_dock_side(self):
+        self.dock_side = "left" if self.dock_side == "right" else "right"
+        if self.config:
+            self.config.set("companion_dock_side", self.dock_side)
+        self._update_collapse_arrow()
+        self._sync_position(force=True)
+        self.action_triggered.emit("Dock Side", f"Companion toolbar docked to {self.dock_side} edge")
 
     def _pull_active_app(self):
         if self.on_pull_app:

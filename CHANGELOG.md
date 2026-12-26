@@ -2,6 +2,13 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.21] - 2026-12-26
+
+### Added
+- **Background Auto-Reconnect for Pinned Wireless Devices**: Added a periodic 15-second background reconnect timer (`_bg_reconnect_timer` in `ui/main_window.py`) that silently reconnects offline pinned wireless endpoints without overlapping workers or noisy logs. Upgraded `AutoReconnectWorker` to emit the count of reconnected devices and skip endpoints whose hardware serial is already connected wirelessly.
+- **File Explorer Breadcrumb Bar & Quick Download**: Added a clickable path breadcrumb bar (`_update_breadcrumbs()` in `ui/components/file_explorer.py`) for 1-click navigation to parent directories (e.g., `/ › sdcard › DCIM › Camera`), plus a **`📥 Save to Downloads`** button and context menu action (`_quick_download_selected()`) that saves selected items directly to `~/Downloads`.
+- **Companion Toolbar Upgrades**: Added **`🔄 Rotate Screen`** (Scrcpy `Alt+R` via `send_scrcpy_shortcut(..., "rotate")` in `core/process_manager.py`), **`📌 Always On Top`** checkable toggle (Win32 `HWND_TOPMOST` synced with the target Scrcpy window), and **`⇄ Switch Dock Side`** (left/right edge docking persisted in `config.json` as `companion_dock_side` with automatic collapse arrow flipping) to `ui/components/companion_bar.py`.
+
 ## [v1.0.20] - 2026-12-26
 
 ### Fixed

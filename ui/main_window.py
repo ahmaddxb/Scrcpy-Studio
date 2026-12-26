@@ -65,7 +65,7 @@ class AdbScanWorker(QThread):
 
 
 class AutoReconnectWorker(QThread):
-    finished_reconnect = Signal()
+    finished_reconnect = Signal(int)
 
     def __init__(self, adb: AdbManager, serials: List[str], parent=None):
         super().__init__(parent)
@@ -73,12 +73,15 @@ class AutoReconnectWorker(QThread):
         self.serials = serials
 
     def run(self):
+        connected_count = 0
         for s in self.serials:
             try:
-                self.adb.connect_wireless(s)
+                ok, _ = self.adb.connect_wireless(s)
+                if ok:
+                    connected_count += 1
             except Exception:
                 pass
-        self.finished_reconnect.emit()
+        self.finished_reconnect.emit(connected_count)
 
 
 class MainWindow(QMainWindow):
@@ -178,8 +181,13 @@ class MainWindow(QMainWindow):
         # Immediately render initial pinned offline devices
         self._on_devices_updated([])
         self._start_scanner()
-        # Attempt auto-connecting to pinned wireless devices on startup
+        # Attempt auto-connecting to pinned wireless devices on startup & periodically in background
+        self._reconnect_worker: Optional[AutoReconnectWorker] = None
         QTimer.singleShot(500, self._auto_connect_pinned_devices)
+        self._bg_reconnect_timer = QTimer(self)
+        self._bg_reconnect_timer.setInterval(15000)
+        self._bg_reconnect_timer.timeout.connect(lambda: self._auto_connect_pinned_devices(silent=True))
+        self._bg_reconnect_timer.start()
         # Check if scrcpy is downloaded on first launch
         QTimer.singleShot(800, self._check_startup_scrcpy_status)
         # Check for Scrcpy Studio app updates in background (and re-check every 3 hours)
@@ -780,26 +788,53 @@ class MainWindow(QMainWindow):
         self.scanner.devices_updated.connect(self._on_devices_updated)
         self.scanner.start()
 
-    def _auto_connect_pinned_devices(self):
+    def _auto_connect_pinned_devices(self, silent: bool = False):
         if not self.config.get("auto_reconnect_pinned", True):
             return
+        if self._reconnect_worker and self._reconnect_worker.isRunning():
+            return
+
         pinned = self.config.get_pinned_devices()
+        connected_hw = {
+            getattr(d, "hardware_serial", "")
+            for d in self.devices.values()
+            if getattr(d, "is_wireless", False) and getattr(d, "hardware_serial", "")
+        }
         to_connect = []
         for p in pinned:
             serial = p.get("serial", "")
-            # Only connect to wireless endpoints
+            hw = p.get("hardware_serial", "")
+            # Only connect to wireless endpoints not already connected
             if serial and (":" in serial or p.get("is_wireless", False)):
-                if serial not in self.devices:
+                if serial not in self.devices and (not hw or hw not in connected_hw):
                     to_connect.append(serial)
 
         if not to_connect:
             return
 
-        self._append_log("System", f"Auto-reconnecting {len(to_connect)} pinned wireless device(s)...")
-        self._reconnect_worker = AutoReconnectWorker(self.adb, to_connect, self)
-        self._reconnect_worker.finished_reconnect.connect(self._manual_refresh)
-        self._reconnect_worker.finished.connect(self._reconnect_worker.deleteLater)
-        self._reconnect_worker.start()
+        if not silent:
+            self._append_log("System", f"Auto-reconnecting {len(to_connect)} pinned wireless device(s)...")
+
+        worker = AutoReconnectWorker(self.adb, to_connect, self)
+        self._reconnect_worker = worker
+        worker.finished_reconnect.connect(
+            lambda count, is_silent=silent: self._on_auto_reconnect_done(count, is_silent)
+        )
+        worker.finished.connect(lambda w=worker: self._clear_reconnect_worker(w))
+        worker.start()
+
+    def _clear_reconnect_worker(self, worker: AutoReconnectWorker):
+        if self._reconnect_worker is worker:
+            self._reconnect_worker = None
+        worker.deleteLater()
+
+    def _on_auto_reconnect_done(self, connected_count: int, silent: bool = False):
+        if connected_count > 0:
+            if silent:
+                self._append_log("System", f"Background auto-reconnected {connected_count} pinned wireless device(s).")
+            self._manual_refresh()
+        elif not silent:
+            self._manual_refresh()
 
     def _create_device_card(
         self,
@@ -1904,6 +1939,8 @@ class MainWindow(QMainWindow):
     def _force_quit(self):
         self._append_log("System", "Quitting Scrcpy Studio...")
         self._save_window_geometry()
+        if hasattr(self, "_bg_reconnect_timer"):
+            self._bg_reconnect_timer.stop()
         if hasattr(self, "hotkey_manager"):
             self.hotkey_manager.cleanup()
         self.tray_icon.hide()

@@ -163,6 +163,15 @@ class FileExplorerWidget(QWidget):
 
         top_layout.addLayout(nav_row)
 
+        # Clickable Breadcrumb Bar
+        self.breadcrumb_widget = QWidget()
+        self.breadcrumb_widget.setStyleSheet("background: transparent; border: none;")
+        self.breadcrumb_layout = QHBoxLayout(self.breadcrumb_widget)
+        self.breadcrumb_layout.setContentsMargins(2, 0, 2, 0)
+        self.breadcrumb_layout.setSpacing(4)
+        top_layout.addWidget(self.breadcrumb_widget)
+        self._update_breadcrumbs()
+
         # Transfer actions row
         action_row = QHBoxLayout()
         action_row.setSpacing(8)
@@ -185,6 +194,13 @@ class FileExplorerWidget(QWidget):
         self.btn_download.setCursor(Qt.PointingHandCursor)
         self.btn_download.clicked.connect(self._download_selected)
         action_row.addWidget(self.btn_download)
+
+        self.btn_quick_download = QPushButton("📥 Save to Downloads")
+        self.btn_quick_download.setFixedHeight(30)
+        self.btn_quick_download.setCursor(Qt.PointingHandCursor)
+        self.btn_quick_download.setToolTip("1-click download selected item(s) directly to your PC Downloads folder")
+        self.btn_quick_download.clicked.connect(self._quick_download_selected)
+        action_row.addWidget(self.btn_quick_download)
 
         self.btn_delete = QPushButton("🗑️ Delete Selected")
         self.btn_delete.setFixedHeight(30)
@@ -334,12 +350,14 @@ class FileExplorerWidget(QWidget):
         for w in (
             self.btn_up,
             self.path_edit,
+            self.breadcrumb_widget,
             self.filter_edit,
             self.btn_refresh,
             self.btn_mkdir,
             self.btn_upload,
             self.btn_upload_folder,
             self.btn_download,
+            self.btn_quick_download,
             self.btn_delete,
             self.table,
         ):
@@ -360,6 +378,47 @@ class FileExplorerWidget(QWidget):
             if self.isVisible():
                 self.refresh()
 
+    def _update_breadcrumbs(self):
+        """Rebuild clickable breadcrumb buttons for self.current_path."""
+        while self.breadcrumb_layout.count():
+            item = self.breadcrumb_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        parts = [p for p in self.current_path.split("/") if p]
+        crumbs = [("/", "/")]
+        running = ""
+        for part in parts:
+            running = f"{running}/{part}"
+            crumbs.append((part, running))
+
+        for idx, (label, target_path) in enumerate(crumbs):
+            is_last = idx == len(crumbs) - 1
+            btn = QPushButton(label)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(22)
+            if is_last:
+                btn.setStyleSheet(
+                    "QPushButton { background: #0369A133; color: #38BDF8; border: 1px solid #38BDF866; "
+                    "border-radius: 4px; padding: 1px 8px; font-size: 11px; font-weight: bold; }"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background: transparent; color: #CBD5E1; border: 1px solid transparent; "
+                    "border-radius: 4px; padding: 1px 6px; font-size: 11px; }"
+                    "QPushButton:hover { background: #262C3E; color: #FFFFFF; border-color: #38BDF855; }"
+                )
+            btn.clicked.connect(lambda checked=False, p=target_path: self.navigate_to(p))
+            self.breadcrumb_layout.addWidget(btn)
+
+            if not is_last:
+                sep = QLabel("›")
+                sep.setStyleSheet("color: #64748B; font-size: 12px; border: none; padding: 0 1px;")
+                self.breadcrumb_layout.addWidget(sep)
+
+        self.breadcrumb_layout.addStretch(1)
+
     def navigate_to(self, remote_path: str):
         if not self.selected_serial:
             return
@@ -370,6 +429,7 @@ class FileExplorerWidget(QWidget):
             clean = clean.rstrip("/")
         self.current_path = clean
         self.path_edit.setText(clean)
+        self._update_breadcrumbs()
         self.refresh()
 
     def _go_up(self):
@@ -516,6 +576,18 @@ class FileExplorerWidget(QWidget):
         if dest_dir:
             sources = [e["path"] for e in selected]
             self._start_transfer("download", sources, dest_dir)
+
+    def _quick_download_selected(self):
+        if not self.selected_serial:
+            return
+        selected = self._get_selected_entries()
+        if not selected:
+            QMessageBox.information(self, "Quick Download", "Select one or more files/folders to save to Downloads.")
+            return
+        downloads_dir = Path.home() / "Downloads"
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        sources = [e["path"] for e in selected]
+        self._start_transfer("download", sources, str(downloads_dir))
 
     def _create_folder(self):
         if not self.selected_serial:
@@ -760,6 +832,9 @@ class FileExplorerWidget(QWidget):
             else:
                 act_open = menu.addAction("👁️ Open / Preview on PC")
                 act_open.triggered.connect(lambda: self._preview_file(entry))
+
+        act_quick_dl = menu.addAction("📥 Quick Download to Downloads")
+        act_quick_dl.triggered.connect(self._quick_download_selected)
 
         act_dl = menu.addAction("⬇️ Download to PC...")
         act_dl.triggered.connect(self._download_selected)
