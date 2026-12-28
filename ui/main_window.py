@@ -168,6 +168,11 @@ class MainWindow(QMainWindow):
         self._display_recovery_followup.setSingleShot(True)
         self._display_recovery_followup.setInterval(1200)
         self._display_recovery_followup.timeout.connect(self._perform_display_recovery)
+        # Lightweight watchdog: catches Qt/Win32 DPR or client-rect desync even when Windows drops wake messages
+        self._dpi_sync_timer = QTimer(self)
+        self._dpi_sync_timer.setInterval(2000)
+        self._dpi_sync_timer.timeout.connect(self._check_display_dpi_sync)
+        self._dpi_sync_timer.start()
 
         if saved_max:
             self.showMaximized()
@@ -1710,6 +1715,7 @@ class MainWindow(QMainWindow):
             screen.logicalDotsPerInchChanged.connect(lambda _dpi: self._schedule_display_recovery("DPI changed"))
             screen.physicalDotsPerInchChanged.connect(lambda _dpi: self._schedule_display_recovery("physical DPI changed"))
             screen.geometryChanged.connect(lambda _geo: self._schedule_display_recovery("screen geometry changed"))
+            screen.availableGeometryChanged.connect(lambda _geo: self._schedule_display_recovery("available geometry changed"))
             screen.destroyed.connect(lambda _obj=None, k=sid: self._connected_screens.discard(k))
         except Exception:
             pass
@@ -1717,6 +1723,48 @@ class MainWindow(QMainWindow):
     def _on_screen_added(self, screen):
         self._watch_screen(screen)
         self._schedule_display_recovery("screenAdded")
+
+    def _check_display_dpi_sync(self):
+        """Detect silent Qt/Win32 backing-store or DPI desync after monitor sleep."""
+        if (
+            sys.platform != "win32"
+            or self._recovering_display
+            or not self.isVisible()
+            or self.isMinimized()
+            or self._display_recovery_timer.isActive()
+        ):
+            return
+        try:
+            hwnd = int(self.winId())
+            user32 = ctypes.windll.user32
+            rect = ctypes.wintypes.RECT()
+            if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+                return
+            client_w = rect.right - rect.left
+            client_h = rect.bottom - rect.top
+            if client_w <= 0 or client_h <= 0:
+                return
+
+            qt_dpr = float(self.devicePixelRatioF() or 1.0)
+            exp_w = round(self.width() * qt_dpr)
+            exp_h = round(self.height() * qt_dpr)
+
+            dpi_mismatch = False
+            win_dpr = qt_dpr
+            get_dpi = getattr(user32, "GetDpiForWindow", None)
+            if get_dpi is not None:
+                win_dpi = get_dpi(hwnd)
+                if win_dpi > 0:
+                    win_dpr = win_dpi / 96.0
+                    dpi_mismatch = abs(win_dpr - qt_dpr) > 0.02
+
+            size_mismatch = abs(client_w - exp_w) > 4 or abs(client_h - exp_h) > 4
+            if dpi_mismatch or size_mismatch:
+                self._schedule_display_recovery(
+                    f"sync mismatch client={client_w}x{client_h} vs qt={exp_w}x{exp_h}, win_dpr={win_dpr:.2f} vs qt_dpr={qt_dpr:.2f}"
+                )
+        except Exception:
+            pass
 
     def _schedule_display_recovery(self, reason: str = "display change"):
         """Debounce backing-store/DPI recovery after monitor wake or display topology changes."""
@@ -1742,7 +1790,7 @@ class MainWindow(QMainWindow):
                 dpr = self.devicePixelRatioF()
                 self._append_log(
                     "Display",
-                    f"Display/DPI recovery triggered ({reason}) — refreshed window ({self.width()}x{self.height()} @ {dpr:.2g}x)",
+                    f"Display/DPI recovery triggered ({reason}) — refreshed window ({self.width()}x{self.height()} @ {dpr:.2f}x)",
                 )
 
             if sys.platform == "win32":
@@ -1815,6 +1863,11 @@ class MainWindow(QMainWindow):
                     self._schedule_display_recovery("WM_DPICHANGED")
                 elif msg.message == 0x02B1:
                     self._schedule_display_recovery("WM_WTSSESSION_CHANGE")
+                # WM_SETTINGCHANGE (0x001A) / WM_DEVICECHANGE (0x0219) on monitor reconnect
+                elif msg.message == 0x001A:
+                    self._schedule_display_recovery("WM_SETTINGCHANGE")
+                elif msg.message == 0x0219:
+                    self._schedule_display_recovery("WM_DEVICECHANGE")
                 # WM_POWERBROADCAST (0x0218): resume or monitor power state change
                 elif msg.message == 0x0218 and msg.wParam in (0x0007, 0x0012, 0x8013):
                     self._schedule_display_recovery("WM_POWERBROADCAST")
@@ -1941,6 +1994,8 @@ class MainWindow(QMainWindow):
         self._save_window_geometry()
         if hasattr(self, "_bg_reconnect_timer"):
             self._bg_reconnect_timer.stop()
+        if hasattr(self, "_dpi_sync_timer"):
+            self._dpi_sync_timer.stop()
         if hasattr(self, "hotkey_manager"):
             self.hotkey_manager.cleanup()
         self.tray_icon.hide()

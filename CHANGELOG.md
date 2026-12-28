@@ -2,6 +2,12 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.22] - 2026-12-28
+
+### Fixed
+- **Silent Monitor Wake / High-DPI Desync Watchdog**: Added a lightweight 2-second Qt/Win32 sync watchdog (`_dpi_sync_timer` → `_check_display_dpi_sync()` in `ui/main_window.py`) comparing Win32 `GetClientRect(hwnd)` and `GetDpiForWindow(hwnd) / 96.0` against Qt's scaled size and `devicePixelRatioF()`, so post-sleep white-fill / 80%-scaled UI glitches recover automatically within 2 seconds even when Windows drops wake messages.
+- **Expanded Display Wake Listeners & Accurate DPR Logging**: Added `screen.availableGeometryChanged`, `WM_SETTINGCHANGE` (`0x001A`), and `WM_DEVICECHANGE` (`0x0219`) listeners, stopped `_dpi_sync_timer` cleanly on quit, and changed recovery log DPR formatting from `:.2g` to `:.2f` so `1.25x` displays accurately instead of `1.2x`.
+
 ## [v1.0.21] - 2026-12-26
 
 ### Added
