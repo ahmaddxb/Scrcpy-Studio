@@ -691,6 +691,15 @@ class CompanionToolBar(QWidget):
             self.action_triggered.emit("Wake Up", f"Woke up {self.serial}")
 
     def _send_key(self, keycode: int, name: str):
+        disp_id = self.process_manager.get_active_display_id(self.session_key)
+        if disp_id is not None and int(disp_id) > 0:
+            code, _, _ = self.adb._run_cmd(
+                ["-s", self.serial, "shell", "input", "-d", str(int(disp_id)), "keyevent", str(keycode)],
+                timeout=4,
+            )
+            if code == 0:
+                self.action_triggered.emit(name, f"Sent keyevent {keycode} ({name}) to display #{disp_id} ({self.serial})")
+            return
         ok = self.adb.send_keyevent(self.serial, keycode)
         if ok:
             self.action_triggered.emit(name, f"Sent keyevent {keycode} ({name}) to {self.serial}")

@@ -1,3 +1,4 @@
+import base64
 import os
 import struct
 import subprocess
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QThread, Signal
-from PySide6.QtGui import QImage, QMouseEvent, QPixmap, QWheelEvent
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -77,6 +78,21 @@ class SecureViewStreamWorker(QThread):
         self.mode = "h264" if (mode == "h264" and HAS_PYAV) else "stream"
         self._stop_flag = False
         self._proc: Optional[subprocess.Popen] = None
+        self._stdin_lock = threading.Lock()
+
+    def send_command(self, line: str) -> bool:
+        """Send a zero-latency input command over the open app_process stdin pipe."""
+        proc = self._proc
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            return False
+        payload = (line.strip() + "\n").encode("utf-8")
+        try:
+            with self._stdin_lock:
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+            return True
+        except Exception:
+            return False
 
     def stop(self):
         self._stop_flag = True
@@ -167,7 +183,7 @@ class SecureViewStreamWorker(QThread):
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE,
                 bufsize=0,
                 creationflags=_win_creation_flags(),
             )
@@ -418,6 +434,7 @@ class SecureViewWindow(QWidget):
         self._sized_once = False
 
         self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setWindowTitle(f"🛡️ Secure View — {self.display_name} (Display #{self.display_id})")
         self.resize(440, 880)
         self.setStyleSheet(
@@ -611,14 +628,64 @@ class SecureViewWindow(QWidget):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _send_command(self, line: str, fallback_args: list):
+        """Send command via zero-latency stdin pipe; fall back to `adb shell input` if unavailable."""
+        if self._worker is not None and self._worker.send_command(line):
+            return
+        self._run_input_async(fallback_args)
+
     def _send_tap(self, x: int, y: int):
-        self._run_input_async(["tap", str(x), str(y)])
+        self._send_command(f"tap {x} {y} {self.display_id}", ["tap", str(x), str(y)])
 
     def _send_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int):
-        self._run_input_async(["swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)])
+        self._send_command(
+            f"swipe {x1} {y1} {x2} {y2} {duration_ms} {self.display_id}",
+            ["swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)],
+        )
 
     def _send_key(self, keycode: int):
-        self._run_input_async(["keyevent", str(keycode)])
+        self._send_command(f"key {keycode} {self.display_id}", ["keyevent", str(keycode)])
+
+    def _send_text(self, text: str):
+        if not text:
+            return
+        b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        self._send_command(f"text {b64} {self.display_id}", ["text", text.replace(" ", "%s")])
+
+    def keyPressEvent(self, event: QKeyEvent):
+        key = event.key()
+        mods = event.modifiers()
+        # Ctrl+V: paste clipboard text into the focused field on the phone
+        if (mods & Qt.ControlModifier) and key == Qt.Key_V:
+            clip = QApplication.clipboard().text()
+            if clip:
+                self._send_text(clip)
+            event.accept()
+            return
+        key_map = {
+            Qt.Key_Return: 66,
+            Qt.Key_Enter: 66,
+            Qt.Key_Backspace: 67,
+            Qt.Key_Delete: 112,
+            Qt.Key_Tab: 61,
+            Qt.Key_Escape: 4,      # Back
+            Qt.Key_Left: 21,
+            Qt.Key_Right: 22,
+            Qt.Key_Up: 19,
+            Qt.Key_Down: 20,
+            Qt.Key_Home: 122,
+            Qt.Key_End: 123,
+        }
+        if key in key_map:
+            self._send_key(key_map[key])
+            event.accept()
+            return
+        txt = event.text()
+        if txt and not (mods & (Qt.ControlModifier | Qt.AltModifier)):
+            self._send_text(txt)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _copy_screenshot(self):
         if self._last_image is None or self._last_image.isNull():

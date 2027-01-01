@@ -96,6 +96,25 @@ class ProcessManager(QObject):
             if rotation in ("90", "180", "270"):
                 args.extend(["--lock-video-orientation", rotation])
 
+            # Custom Video Encoder
+            video_encoder = str(settings.get("video_encoder", "")).strip()
+            if video_encoder:
+                args.extend(["--video-encoder", video_encoder])
+
+            # Video Buffer (ms)
+            video_buffer = str(settings.get("video_buffer", "")).strip()
+            if video_buffer and video_buffer != "0":
+                args.extend(["--video-buffer", video_buffer])
+
+        # Graphics Renderer
+        render_driver = str(settings.get("render_driver", "")).strip().lower()
+        if render_driver in ("direct3d11", "direct3d", "opengl", "opengles2", "software"):
+            args.extend(["--render-driver", render_driver])
+
+        # View-Only (disable PC control)
+        if settings.get("view_only", False):
+            args.append("--no-control")
+
         # Audio Settings
         if not settings.get("audio_enabled", True):
             args.append("--no-audio")
@@ -103,6 +122,9 @@ class ProcessManager(QObject):
             audio_codec = settings.get("audio_codec", "opus")
             if audio_codec:
                 args.extend(["--audio-codec", audio_codec.lower()])
+            audio_encoder = str(settings.get("audio_encoder", "")).strip()
+            if audio_encoder:
+                args.extend(["--audio-encoder", audio_encoder])
             if settings.get("audio_dup", False):
                 args.append("--audio-dup")
 
@@ -152,7 +174,11 @@ class ProcessManager(QObject):
                 args.append("--new-display")
 
         need_no_decor = bool(settings.get("no_vd_system_decorations", False))
-        if not need_no_decor and settings.get("new_display", False):
+        if (
+            not need_no_decor
+            and settings.get("new_display", False)
+            and not settings.get("allow_dex_decorations", False)
+        ):
             adb_mgr = getattr(self, "adb", None)
             if adb_mgr is not None and adb_mgr.get_android_sdk(serial) >= 37:
                 need_no_decor = True

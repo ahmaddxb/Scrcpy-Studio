@@ -354,15 +354,72 @@ class StreamPanel(QWidget):
         form_spec.addRow("Special Operation Mode:", self.combo_mode)
 
         self.edit_custom_args = QLineEdit()
-        self.edit_custom_args.setPlaceholderText("e.g. --render-driver=opengl --tunnel-host=...")
+        self.edit_custom_args.setPlaceholderText("e.g. --tunnel-host=... --print-fps")
         self.edit_custom_args.textChanged.connect(self._on_setting_changed)
         form_spec.addRow("Custom Scrcpy CLI Args:", self.edit_custom_args)
+
+        self.combo_renderer = QComboBox()
+        self.combo_renderer.addItems(["Auto (Default)", "direct3d11", "direct3d", "opengl", "software"])
+        self.combo_renderer.setToolTip("Override SDL graphics renderer (--render-driver)")
+        self.combo_renderer.currentIndexChanged.connect(self._on_setting_changed)
+        form_spec.addRow("Graphics Renderer:", self.combo_renderer)
+
+        self.edit_video_buffer = QLineEdit()
+        self.edit_video_buffer.setPlaceholderText("0 ms (default, lowest latency) e.g. 50")
+        self.edit_video_buffer.setToolTip("Optional display buffer in milliseconds (--video-buffer) to smooth wireless jitter")
+        self.edit_video_buffer.textChanged.connect(self._on_setting_changed)
+        form_spec.addRow("Video Buffer (ms):", self.edit_video_buffer)
+
+        self.edit_video_encoder = QLineEdit()
+        self.edit_video_encoder.setPlaceholderText("Auto (e.g. c2.qti.hevc.encoder)")
+        self.edit_video_encoder.setToolTip("Optional hardware/software video encoder name (--video-encoder)")
+        self.edit_video_encoder.textChanged.connect(self._on_setting_changed)
+        form_spec.addRow("Video Encoder:", self.edit_video_encoder)
+
+        self.edit_audio_encoder = QLineEdit()
+        self.edit_audio_encoder.setPlaceholderText("Auto (e.g. c2.android.opus.encoder)")
+        self.edit_audio_encoder.setToolTip("Optional audio encoder name (--audio-encoder)")
+        self.edit_audio_encoder.textChanged.connect(self._on_setting_changed)
+        form_spec.addRow("Audio Encoder:", self.edit_audio_encoder)
+
+        self.chk_view_only = QCheckBox("👁️ View-Only Mode (--no-control)")
+        self.chk_view_only.setToolTip("Disable mouse/keyboard control from PC (watch/present safely)")
+        self.chk_view_only.toggled.connect(self._on_setting_changed)
+        form_spec.addRow("", self.chk_view_only)
 
         s_layout.addLayout(form_spec)
         s_layout.addStretch(1)
         self.tabs.addTab(tab_spec, "⚙️ Special Modes")
 
         main_layout.addWidget(self.tabs)
+
+        # 2b. Live Scrcpy CLI Command Preview + Copy / Export .bat
+        cli_row = QHBoxLayout()
+        cli_row.setSpacing(6)
+        self.edit_cli_preview = QLineEdit()
+        self.edit_cli_preview.setReadOnly(True)
+        self.edit_cli_preview.setStyleSheet(
+            "QLineEdit { background: #0F1117; color: #7DD3FC; border: 1px solid #282C37; "
+            "border-radius: 5px; padding: 4px 8px; font-family: Consolas, monospace; font-size: 10px; }"
+        )
+        self.edit_cli_preview.setToolTip("Live Scrcpy command generated from the current settings")
+        cli_row.addWidget(self.edit_cli_preview, 1)
+
+        btn_copy_cli = QPushButton("📋 Copy")
+        btn_copy_cli.setFixedHeight(26)
+        btn_copy_cli.setCursor(Qt.PointingHandCursor)
+        btn_copy_cli.setToolTip("Copy Scrcpy CLI command to clipboard")
+        btn_copy_cli.clicked.connect(self._copy_cli_command)
+        cli_row.addWidget(btn_copy_cli)
+
+        btn_export_bat = QPushButton("💾 .bat")
+        btn_export_bat.setFixedHeight(26)
+        btn_export_bat.setCursor(Qt.PointingHandCursor)
+        btn_export_bat.setToolTip("Export this Scrcpy configuration as a standalone Windows .bat launcher")
+        btn_export_bat.clicked.connect(self._export_bat_script)
+        cli_row.addWidget(btn_export_bat)
+
+        main_layout.addLayout(cli_row)
 
         # 3. Bottom Big Launch Button
         bottom_row = QHBoxLayout()
@@ -406,6 +463,38 @@ class StreamPanel(QWidget):
             if checked:
                 self.config.set_device_settings(self.active_serial, self.get_settings())
             self.settings_changed.emit()
+        self._update_cli_preview()
+
+    def _build_cli_command(self) -> str:
+        from core.process_manager import ProcessManager
+        pm = ProcessManager(self.config.get_scrcpy_bin_dir())
+        serial = self.active_serial or "<device-serial>"
+        alias = self.config.get_device_alias(serial) if self.active_serial else ""
+        args = pm.build_args(serial, self.get_settings(), device_name=alias or "")
+        quoted = [f'"{a}"' if " " in a else a for a in [pm.scrcpy_bin] + args]
+        return " ".join(quoted)
+
+    def _update_cli_preview(self):
+        if hasattr(self, "edit_cli_preview"):
+            self.edit_cli_preview.setText(self._build_cli_command())
+
+    def _copy_cli_command(self):
+        from PySide6.QtWidgets import QApplication
+        cmd = self._build_cli_command()
+        QApplication.clipboard().setText(cmd)
+        self.edit_cli_preview.setText("✓ Copied to clipboard!  " + cmd)
+
+    def _export_bat_script(self):
+        cmd = self._build_cli_command()
+        default_name = f"scrcpy_{(self.active_serial or 'device').replace(':', '_')}.bat"
+        path, _ = QFileDialog.getSaveFileName(self, "Export Standalone Scrcpy Launcher", default_name, "Batch Script (*.bat)")
+        if not path:
+            return
+        try:
+            content = f"@echo off\r\nREM Generated by Scrcpy Studio\r\n{cmd}\r\n"
+            Path(path).write_text(content, encoding="utf-8")
+        except Exception:
+            pass
 
     def _on_bitrate_slider_changed(self, val: int):
         self.lbl_bitrate_val.setText(f"{val} Mbps")
@@ -425,6 +514,38 @@ class StreamPanel(QWidget):
             self.config.set("current_settings", cur_settings)
 
         self.settings_changed.emit()
+        self._update_cli_preview()
+
+    def _build_cli_command(self) -> str:
+        from core.process_manager import ProcessManager
+        pm = ProcessManager(self.config.get_scrcpy_bin_dir())
+        serial = self.active_serial or "<device-serial>"
+        alias = self.config.get_device_alias(serial) if self.active_serial else ""
+        args = pm.build_args(serial, self.get_settings(), device_name=alias or "")
+        quoted = [f'"{a}"' if " " in a else a for a in [pm.scrcpy_bin] + args]
+        return " ".join(quoted)
+
+    def _update_cli_preview(self):
+        if hasattr(self, "edit_cli_preview"):
+            self.edit_cli_preview.setText(self._build_cli_command())
+
+    def _copy_cli_command(self):
+        from PySide6.QtWidgets import QApplication
+        cmd = self._build_cli_command()
+        QApplication.clipboard().setText(cmd)
+        self.edit_cli_preview.setText("✓ Copied to clipboard!  " + cmd)
+
+    def _export_bat_script(self):
+        cmd = self._build_cli_command()
+        default_name = f"scrcpy_{(self.active_serial or 'device').replace(':', '_')}.bat"
+        path, _ = QFileDialog.getSaveFileName(self, "Export Standalone Scrcpy Launcher", default_name, "Batch Script (*.bat)")
+        if not path:
+            return
+        try:
+            content = f"@echo off\r\nREM Generated by Scrcpy Studio\r\n{cmd}\r\n"
+            Path(path).write_text(content, encoding="utf-8")
+        except Exception:
+            pass
 
     def get_settings(self) -> Dict[str, Any]:
         """Collect current UI controls into a clean settings dict."""
@@ -511,6 +632,11 @@ class StreamPanel(QWidget):
             "otg_mode": otg,
             "camera_mode": camera,
             "no_video": no_video,
+            "render_driver": "" if self.combo_renderer.currentIndex() == 0 else self.combo_renderer.currentText(),
+            "video_buffer": self.edit_video_buffer.text().strip(),
+            "video_encoder": self.edit_video_encoder.text().strip(),
+            "audio_encoder": self.edit_audio_encoder.text().strip(),
+            "view_only": self.chk_view_only.isChecked(),
             "custom_args": self.edit_custom_args.text().strip()
         }
 
@@ -641,9 +767,17 @@ class StreamPanel(QWidget):
             else:
                 self.combo_mode.setCurrentIndex(0)
 
+            renderer = str(s.get("render_driver", "")).lower()
+            r_idx = self.combo_renderer.findText(renderer) if renderer else 0
+            self.combo_renderer.setCurrentIndex(r_idx if r_idx >= 0 else 0)
+            self.edit_video_buffer.setText(str(s.get("video_buffer", "")))
+            self.edit_video_encoder.setText(str(s.get("video_encoder", "")))
+            self.edit_audio_encoder.setText(str(s.get("audio_encoder", "")))
+            self.chk_view_only.setChecked(bool(s.get("view_only", False)))
             self.edit_custom_args.setText(s.get("custom_args", ""))
         finally:
             self._block_signals = False
+        self._update_cli_preview()
 
     def load_presets_to_combo(self):
         presets = self.config.get("presets", {})

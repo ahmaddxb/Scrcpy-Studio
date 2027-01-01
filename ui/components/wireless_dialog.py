@@ -1,6 +1,10 @@
+import re
+import secrets
+import threading
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -34,6 +38,7 @@ class WirelessDialog(QDialog):
     """Full-featured Wireless ADB Manager with automatic Network Scanner, IP connect, and pairing."""
 
     connection_successful = Signal(str)  # ip_port
+    _qr_status_signal = Signal(str, str, str)  # text, color, connected_endpoint
 
     def __init__(self, adb: AdbManager, config: ConfigManager, selected_serial: Optional[str] = None, parent=None):
         super().__init__(parent)
@@ -42,10 +47,19 @@ class WirelessDialog(QDialog):
         self.selected_serial = selected_serial
         self.scanner_worker: Optional[NetworkScannerWorker] = None
         self.discovered_devices: List[DiscoveredWirelessDevice] = []
+        self._qr_service_name: str = ""
+        self._qr_password: str = ""
+        self._qr_poll_busy: bool = False
+        self._qr_paired: bool = False
+        self._qr_status_signal.connect(self._on_qr_status_update)
+
+        self._qr_timer = QTimer(self)
+        self._qr_timer.setInterval(1500)
+        self._qr_timer.timeout.connect(self._poll_qr_pairing)
 
         self.setWindowTitle("📶 Wireless ADB & Network Device Discovery")
-        self.resize(780, 560)
-        self.setMinimumSize(700, 480)
+        self.resize(840, 580)
+        self.setMinimumSize(760, 500)
         self.setModal(True)
         self._setup_ui()
         # Automatically trigger a scan on open
@@ -283,7 +297,49 @@ class WirelessDialog(QDialog):
         self.btn_pair.clicked.connect(self._do_pair)
         l_pair.addWidget(self.btn_pair)
 
-        self.tabs.addTab(tab_pair, "🔢 Wireless Pairing (A11+)")
+        self.tabs.addTab(tab_pair, "🔢 Pairing Code")
+
+        # ==========================================
+        # --- TAB 5: 📷 QR CODE PAIRING (A11+) ---
+        # ==========================================
+        tab_qr = QWidget()
+        l_qr = QVBoxLayout(tab_qr)
+        l_qr.setContentsMargins(14, 12, 14, 12)
+        l_qr.setSpacing(10)
+
+        desc_qr = QLabel(
+            "On Phone: Settings → Developer options → Wireless debugging → <b>Pair device with QR code</b>.<br>"
+            "Scan the QR code below — Scrcpy Studio will automatically pair and connect over Wi-Fi."
+        )
+        desc_qr.setWordWrap(True)
+        desc_qr.setStyleSheet("color: #CBD5E1; font-size: 12px;")
+        l_qr.addWidget(desc_qr)
+
+        qr_frame = QFrame()
+        qr_frame.setStyleSheet("background-color: #FFFFFF; border-radius: 10px; border: 2px solid #38BDF8;")
+        qr_frame_layout = QVBoxLayout(qr_frame)
+        qr_frame_layout.setContentsMargins(10, 10, 10, 10)
+        self.lbl_qr_code = QLabel("Generating QR code...")
+        self.lbl_qr_code.setAlignment(Qt.AlignCenter)
+        self.lbl_qr_code.setFixedSize(220, 220)
+        self.lbl_qr_code.setStyleSheet("color: #0F172A; font-size: 11px; border: none;")
+        qr_frame_layout.addWidget(self.lbl_qr_code)
+        l_qr.addWidget(qr_frame, 0, Qt.AlignCenter)
+
+        self.lbl_qr_status = QLabel("Waiting for phone to scan QR code...")
+        self.lbl_qr_status.setAlignment(Qt.AlignCenter)
+        self.lbl_qr_status.setWordWrap(True)
+        self.lbl_qr_status.setStyleSheet("color: #38BDF8; font-size: 12px; font-weight: 500;")
+        l_qr.addWidget(self.lbl_qr_status)
+
+        btn_regen_qr = QPushButton("🔄 New QR Code")
+        btn_regen_qr.setCursor(Qt.PointingHandCursor)
+        btn_regen_qr.clicked.connect(self._regenerate_qr_code)
+        l_qr.addWidget(btn_regen_qr, 0, Qt.AlignCenter)
+        l_qr.addStretch(1)
+
+        self._qr_tab_index = self.tabs.addTab(tab_qr, "📷 QR Pairing")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         layout.addWidget(self.tabs)
 
@@ -546,7 +602,117 @@ class WirelessDialog(QDialog):
             self.lbl_pair_status.setText(f"Pairing failed: {msg}")
             self.lbl_pair_status.setStyleSheet("color: #EF4444;")
 
+    def _on_tab_changed(self, idx: int):
+        if idx == getattr(self, "_qr_tab_index", -1):
+            if not self._qr_service_name:
+                self._regenerate_qr_code()
+            else:
+                self._qr_timer.start()
+        else:
+            self._qr_timer.stop()
+
+    def _regenerate_qr_code(self):
+        self._qr_service_name = f"studio-{secrets.token_hex(4)}"
+        self._qr_password = secrets.token_hex(6)
+        self._qr_paired = False
+        payload = f"WIFI:T:ADB;S:{self._qr_service_name};P:{self._qr_password};;"
+
+        try:
+            import qrcode
+            qr = qrcode.QRCode(border=1, box_size=1)
+            qr.add_data(payload)
+            qr.make(fit=True)
+            matrix = qr.get_matrix()
+            n = len(matrix)
+            size = 220
+            pix = QPixmap(size, size)
+            pix.fill(QColor("#FFFFFF"))
+            painter = QPainter(pix)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#0F172A"))
+            cell = size / float(n)
+            for r, row in enumerate(matrix):
+                for c, val in enumerate(row):
+                    if val:
+                        painter.drawRect(int(c * cell), int(r * cell), int(cell + 1), int(cell + 1))
+            painter.end()
+            self.lbl_qr_code.setPixmap(pix)
+            self.lbl_qr_status.setText("Waiting for phone to scan QR code...")
+            self.lbl_qr_status.setStyleSheet("color: #38BDF8; font-size: 12px; font-weight: 500;")
+            self._qr_timer.start()
+        except Exception as e:
+            self.lbl_qr_code.setPixmap(QPixmap())
+            self.lbl_qr_code.setText(f"QR unavailable:\n{e}")
+            self.lbl_qr_status.setText("Install the 'qrcode' package to enable QR pairing.")
+            self.lbl_qr_status.setStyleSheet("color: #F59E0B; font-size: 11px;")
+
+    def _poll_qr_pairing(self):
+        if self._qr_poll_busy or self._qr_paired or not self._qr_service_name:
+            return
+        self._qr_poll_busy = True
+        svc_name = self._qr_service_name
+        password = self._qr_password
+
+        def _worker():
+            try:
+                code, out, _ = self.adb._run_cmd(["mdns", "services"], timeout=3)
+                if code != 0 or not out:
+                    return
+                # Look for _adb-tls-pairing._tcp matching our generated service name (or any pairing service)
+                pair_ep = None
+                for line in out.splitlines():
+                    if "_adb-tls-pairing._tcp" in line:
+                        m = re.search(r"(\d+\.\d+\.\d+\.\d+:\d+)", line)
+                        if m:
+                            if svc_name in line:
+                                pair_ep = m.group(1)
+                                break
+                            if pair_ep is None:
+                                pair_ep = m.group(1)
+                if not pair_ep:
+                    return
+
+                self._qr_status_signal.emit(f"Detected phone at {pair_ep} — pairing...", "#38BDF8", "")
+                p_ok, p_msg = self.adb.pair_wireless(pair_ep, password)
+                if not p_ok:
+                    self._qr_status_signal.emit(f"Pairing failed ({pair_ep}): {p_msg}", "#EF4444", "")
+                    return
+
+                self._qr_paired = True
+                pair_ip = pair_ep.split(":")[0]
+                # Discover _adb-tls-connect._tcp endpoint for auto-connect
+                connect_ep = ""
+                _, out2, _ = self.adb._run_cmd(["mdns", "services"], timeout=3)
+                for line in (out2 or "").splitlines():
+                    if "_adb-tls-connect._tcp" in line and pair_ip in line:
+                        m = re.search(r"(\d+\.\d+\.\d+\.\d+:\d+)", line)
+                        if m:
+                            connect_ep = m.group(1)
+                            break
+
+                if connect_ep:
+                    c_ok, _ = self.adb.connect_wireless(connect_ep)
+                    if c_ok:
+                        self.config.add_recent_ip(connect_ep)
+                        self._qr_status_signal.emit(f"Paired & connected to {connect_ep}!", "#10B981", connect_ep)
+                        return
+
+                self._qr_status_signal.emit("Paired successfully! Select the device in Network Scanner to connect.", "#10B981", "")
+            finally:
+                self._qr_poll_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_qr_status_update(self, text: str, color: str, connected_ep: str):
+        self.lbl_qr_status.setText(text)
+        self.lbl_qr_status.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 500;")
+        if connected_ep:
+            self._qr_timer.stop()
+            self.connection_successful.emit(connected_ep)
+
     def _cleanup_worker(self):
+        if hasattr(self, "_qr_timer"):
+            self._qr_timer.stop()
         worker = self.scanner_worker
         self.scanner_worker = None
         if worker:

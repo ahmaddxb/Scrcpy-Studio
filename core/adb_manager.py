@@ -481,6 +481,112 @@ class AdbManager:
 
         return {"active": active, "fingerprint": fingerprint, "package": pkg}
 
+    def is_secure_window_active(self, serial: str, display_id: int = 0) -> Tuple[bool, str]:
+        """Check whether the currently focused app window has FLAG_SECURE (0x2000) set."""
+        # Android prints window flags as a hex bitmask (`fl=81812100`), not the word "SECURE".
+        code, out, _ = self._run_cmd(
+            ["-s", serial, "shell", "dumpsys window displays | grep -m2 'mCurrentFocus=Window'; echo ---WIN---; dumpsys window windows"],
+            timeout=4,
+        )
+        if code != 0 or not out:
+            return False, ""
+
+        head, _, win_out = out.partition("---WIN---")
+        # Extract non-null focused window token (e.g. "com.emiratesnbd.android/...MainActivity")
+        focus_tokens = re.findall(r"mCurrentFocus=Window\{[^\s]+\s+u\d+\s+([^\s}]+)\}", head)
+        focus_token = focus_tokens[0] if focus_tokens else ""
+        focus_pkg = focus_token.split("/", 1)[0] if "/" in focus_token else ""
+
+        FLAG_SECURE = 0x2000
+        blocks = re.split(r"(?=\s*Window #\d+ Window\{)", win_out)
+        for blk in blocks:
+            if not blk.strip().startswith("Window #"):
+                continue
+            if "isOnScreen=true" not in blk:
+                continue
+            # Match focused token if available, otherwise fall back to topmost visible app window
+            if focus_token:
+                if focus_token not in blk:
+                    continue
+            elif "ty=BASE_APPLICATION" not in blk:
+                continue
+
+            m_fl = re.search(r"\bfl=([0-9a-fA-F]+)", blk)
+            if m_fl:
+                try:
+                    flags = int(m_fl.group(1), 16)
+                    if flags & FLAG_SECURE:
+                        m_pkg = re.search(r"package=([^\s]+)", blk)
+                        return True, (m_pkg.group(1) if m_pkg else focus_pkg)
+                except ValueError:
+                    pass
+            if focus_token:
+                break
+
+        return False, focus_pkg
+
+    def get_active_notifications(self, serial: str) -> List[Dict[str, str]]:
+        """Parse recent active user notifications via `dumpsys notification --noredact`."""
+        code, out, _ = self._run_cmd(["-s", serial, "shell", "dumpsys", "notification", "--noredact"], timeout=5)
+        if code != 0 or not out:
+            return []
+
+        ignore_pkgs = {
+            "android",
+            "com.android.systemui",
+            "com.samsung.android.app.aodservice",
+            "com.samsung.android.mdx",
+            "com.google.android.gms",
+        }
+        results: List[Dict[str, str]] = []
+        blocks = re.split(r"(?=\s*NotificationRecord\()", out)
+        for blk in blocks[1:]:
+            m_head = re.search(r"NotificationRecord\([^:]+:\s*pkg=([^\s]+).*?key=([^\s)]+)", blk, re.DOTALL)
+            if not m_head:
+                continue
+            pkg = m_head.group(1).strip()
+            key = m_head.group(2).strip()
+            if pkg in ignore_pkgs or "FOREGROUND_SERVICE" in blk[:600]:
+                continue
+
+            m_title = re.search(r"android\.title=(?:String|SpannableString)\s*\((.*?)\)", blk)
+            m_text = re.search(r"android\.text=(?:String|SpannableString)\s*\((.*?)\)", blk)
+            title = (m_title.group(1).strip() if m_title else "").replace("\n", " ")
+            text = (m_text.group(1).strip() if m_text else "").replace("\n", " ")
+            if not title and not text:
+                continue
+            results.append({"key": key, "pkg": pkg, "title": title[:80], "text": text[:160]})
+        return results[:25]
+
+    def get_device_health(self, serial: str) -> Dict[str, Optional[float]]:
+        """Fetch lightweight device telemetry: battery temp (C), RAM used %, Wi-Fi link Mbps."""
+        cmd = (
+            "dumpsys battery | grep -i temperature; "
+            "echo ---MEM---; "
+            "grep -E 'MemTotal|MemAvailable' /proc/meminfo; "
+            "echo ---WIFI---; "
+            "dumpsys wifi | grep -m1 'Link speed' || true"
+        )
+        code, out, _ = self._run_cmd(["-s", serial, "shell", cmd], timeout=4)
+        temp_c: Optional[float] = None
+        ram_pct: Optional[int] = None
+        wifi_mbps: Optional[int] = None
+        if code == 0 and out:
+            m_temp = re.search(r"temperature:\s*(\d+)", out, re.IGNORECASE)
+            if m_temp:
+                temp_c = int(m_temp.group(1)) / 10.0
+            m_tot = re.search(r"MemTotal:\s*(\d+)", out)
+            m_avl = re.search(r"MemAvailable:\s*(\d+)", out)
+            if m_tot and m_avl:
+                tot = int(m_tot.group(1))
+                avl = int(m_avl.group(1))
+                if tot > 0:
+                    ram_pct = int(round(((tot - avl) / tot) * 100))
+            m_wifi = re.search(r"Link speed:\s*(\d+)\s*Mbps", out, re.IGNORECASE)
+            if m_wifi:
+                wifi_mbps = int(m_wifi.group(1))
+        return {"temp_c": temp_c, "ram_pct": ram_pct, "wifi_mbps": wifi_mbps}
+
     def unlock_device_smart(
         self,
         serial: str,

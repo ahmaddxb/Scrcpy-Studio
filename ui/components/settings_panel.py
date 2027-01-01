@@ -117,6 +117,16 @@ class SettingsPanel(QWidget):
         self.chk_screen_awake_safety.toggled.connect(self._on_setting_changed)
         d_layout.addWidget(self.chk_screen_awake_safety)
 
+        self.chk_auto_secure_view = QCheckBox("🛡️ Auto-open Secure View when a FLAG_SECURE app turns black in Scrcpy (Android 14+)")
+        self.chk_auto_secure_view.setStyleSheet("font-size: 13px; font-weight: 500; color: #F1F5F9;")
+        self.chk_auto_secure_view.toggled.connect(self._on_setting_changed)
+        d_layout.addWidget(self.chk_auto_secure_view)
+
+        self.chk_notif_mirror = QCheckBox("📲 Mirror phone notifications to Windows (via ADB — no phone app required)")
+        self.chk_notif_mirror.setStyleSheet("font-size: 13px; font-weight: 500; color: #F1F5F9;")
+        self.chk_notif_mirror.toggled.connect(self._on_setting_changed)
+        d_layout.addWidget(self.chk_notif_mirror)
+
         # Scan Interval Row
         scan_row = QHBoxLayout()
         scan_row.setSpacing(10)
@@ -314,6 +324,8 @@ class SettingsPanel(QWidget):
             # 2. Devices & Automation
             self.chk_auto_reconnect.setChecked(self.config.get("auto_reconnect_pinned", True))
             self.chk_screen_awake_safety.setChecked(self.config.get("smart_screen_awake", True))
+            self.chk_auto_secure_view.setChecked(self.config.get("auto_open_secure_view", False))
+            self.chk_notif_mirror.setChecked(self.config.get("notification_mirror_enabled", False))
 
             # Scan interval
             interval = self.config.get("auto_refresh_interval_ms", 2000)
@@ -374,6 +386,8 @@ class SettingsPanel(QWidget):
         self.config.set("tray_notifications_enabled", self.chk_tray_notifications.isChecked())
         self.config.set("auto_reconnect_pinned", self.chk_auto_reconnect.isChecked())
         self.config.set("smart_screen_awake", self.chk_screen_awake_safety.isChecked())
+        self.config.set("auto_open_secure_view", self.chk_auto_secure_view.isChecked())
+        self.config.set("notification_mirror_enabled", self.chk_notif_mirror.isChecked())
         self.config.set("default_record_dir", self.edit_record_dir.text().strip())
 
         # If start on boot is checked and minimized setting changed, update registry

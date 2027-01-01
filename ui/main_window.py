@@ -90,11 +90,17 @@ class MainWindow(QMainWindow):
 
     auto_unlock_log = Signal(str)
     biometric_state_changed = Signal(str, bool, bool, str)  # serial, active, is_fp, pkg
+    secure_window_detected = Signal(str, str)  # serial, pkg
+    device_health_ready = Signal(str, object)  # serial, health_dict
+    mirrored_notification_ready = Signal(str, str, str)  # serial, title, body
 
     def __init__(self, config_manager: ConfigManager, parent=None):
         super().__init__(parent)
         self.auto_unlock_log.connect(lambda msg: self._append_log("Unlock", msg))
         self.biometric_state_changed.connect(self._on_biometric_state_changed)
+        self.secure_window_detected.connect(self._on_secure_window_detected)
+        self.device_health_ready.connect(self._on_device_health_ready)
+        self.mirrored_notification_ready.connect(self._on_mirrored_notification)
         self.config = config_manager
         self.adb = AdbManager(self.config.get_scrcpy_bin_dir())
         self.process_manager = ProcessManager(self.config.get_scrcpy_bin_dir(), adb=self.adb, parent=self)
@@ -109,6 +115,10 @@ class MainWindow(QMainWindow):
         self._biometric_active_state: Dict[str, bool] = {}
         self._biometric_woke_screen: Dict[str, bool] = {}
         self._biometric_poll_busy: bool = False
+        self._secure_window_state: Dict[str, bool] = {}
+        self._seen_notifications: Dict[str, set] = {}
+        self._notif_poll_busy: bool = False
+        self._health_poll_busy: bool = False
         self.pending_app_transfers: Dict[str, Tuple[str, str, str]] = {}
 
         self.setWindowTitle(f"Scrcpy Studio {APP_VERSION} — Android Control & Mirroring")
@@ -198,6 +208,18 @@ class MainWindow(QMainWindow):
         self._biometric_timer.setInterval(2000)
         self._biometric_timer.timeout.connect(self._poll_biometric_prompts)
         self._biometric_timer.start()
+
+        # Lightweight device health telemetry (temp, RAM, Wi-Fi Mbps) every 12s
+        self._health_timer = QTimer(self)
+        self._health_timer.setInterval(12000)
+        self._health_timer.timeout.connect(self._poll_device_health)
+        self._health_timer.start()
+
+        # Optional ADB phone notification mirroring every 5s
+        self._notif_timer = QTimer(self)
+        self._notif_timer.setInterval(5000)
+        self._notif_timer.timeout.connect(self._poll_phone_notifications)
+        self._notif_timer.start()
 
         # Attempt auto-connecting to pinned wireless devices on startup & periodically in background
         self._reconnect_worker: Optional[AutoReconnectWorker] = None
@@ -517,6 +539,7 @@ class MainWindow(QMainWindow):
         self.quick_actions.open_apps_requested.connect(lambda: self._switch_page(1))
         self.quick_actions.pull_active_app_requested.connect(self._on_pull_active_phone_app)
         self.quick_actions.secure_view_requested.connect(lambda s: self._open_secure_view(s, 0))
+        self.quick_actions.desktop_mode_requested.connect(self._launch_desktop_mode)
 
         # Drop zone
         self.drop_zone.status_message.connect(
@@ -2004,6 +2027,25 @@ class MainWindow(QMainWindow):
             return
         self.tray_icon.showMessage(title, message, icon, duration_ms)
 
+    def _launch_desktop_mode(self, serial: str):
+        """Launch a 1920x1080/240 landscape DeX/Desktop virtual display without --vd-desktop-mode."""
+        if not self._check_runtime_installed() or not serial:
+            return
+        alias = self.config.get_device_alias(serial) or serial
+        settings = dict(self.config.get_device_settings(serial))
+        settings["new_display"] = True
+        settings["new_display_res"] = "1920x1080/240"
+        settings["no_vd_system_decorations"] = False
+        settings["allow_dex_decorations"] = True
+        settings["window_width"] = "1280"
+        settings["window_height"] = "720"
+        settings["otg_mode"] = False
+        settings["no_video"] = False
+        settings.pop("start_app", None)
+        session_id = f"{serial}::desktop"
+        self._append_log("System", f"Launching Desktop / DeX mode for {alias} (1920x1080/240)...")
+        self.process_manager.start_session(serial, settings, device_name=f"{alias} [DeX]", session_id=session_id)
+
     def _open_secure_view(self, serial: str, display_id: int = 0):
         """Open (or focus) an interactive low-FPS Secure View window for FLAG_SECURE displays."""
         if not serial:
@@ -2060,6 +2102,14 @@ class MainWindow(QMainWindow):
                         is_fp = bool(st.get("fingerprint"))
                         pkg = str(st.get("package", "") or "")
                         self.biometric_state_changed.emit(serial, is_active, is_fp, pkg)
+
+                        # Also check FLAG_SECURE focused window while mirroring
+                        if self.process_manager.is_running(serial):
+                            is_sec, sec_pkg = self.adb.is_secure_window_active(serial)
+                            prev_sec = self._secure_window_state.get(serial, False)
+                            self._secure_window_state[serial] = is_sec
+                            if is_sec and not prev_sec:
+                                self.secure_window_detected.emit(serial, sec_pkg)
                     except Exception:
                         pass
             finally:
@@ -2121,6 +2171,95 @@ class MainWindow(QMainWindow):
         ).start()
         self._append_log("Biometric", f"Turned physical screen back OFF for {alias}")
 
+    def _on_secure_window_detected(self, serial: str, pkg: str):
+        alias = self.config.get_device_alias(serial) or serial
+        src = f" ({pkg})" if pkg else ""
+        self._append_log("SecureView", f"🛡️ FLAG_SECURE window detected on {alias}{src}")
+        key = f"{serial}::0"
+        if key in self.secure_view_windows:
+            return
+        if self.config.get("auto_open_secure_view", False):
+            self._open_secure_view(serial, 0)
+        else:
+            self._notify(
+                "Protected App Detected",
+                f"{alias}{src} blocks Scrcpy. Click '🛡️ Secure View' to view it at 60 FPS.",
+                QSystemTrayIcon.Information,
+                4000,
+                category="general",
+            )
+
+    def _poll_device_health(self):
+        if self._health_poll_busy:
+            return
+        online = [s for s, d in list(self.devices.items()) if getattr(d, "state", "") == "device"]
+        if not online:
+            return
+        self._health_poll_busy = True
+
+        def _worker():
+            try:
+                for serial in online:
+                    try:
+                        stats = self.adb.get_device_health(serial)
+                        self.device_health_ready.emit(serial, stats)
+                    except Exception:
+                        pass
+            finally:
+                self._health_poll_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_device_health_ready(self, serial: str, stats: dict):
+        card = self.card_widgets.get(serial)
+        if card is not None and hasattr(card, "set_health_stats"):
+            try:
+                card.set_health_stats(
+                    temp_c=stats.get("temp_c"),
+                    ram_pct=stats.get("ram_pct"),
+                    wifi_mbps=stats.get("wifi_mbps"),
+                )
+            except RuntimeError:
+                pass
+
+    def _poll_phone_notifications(self):
+        if not self.config.get("notification_mirror_enabled", False) or self._notif_poll_busy:
+            return
+        online = [s for s, d in list(self.devices.items()) if getattr(d, "state", "") == "device"]
+        if not online:
+            return
+        self._notif_poll_busy = True
+
+        def _worker():
+            try:
+                for serial in online:
+                    try:
+                        notifs = self.adb.get_active_notifications(serial)
+                        current_keys = {n["key"] for n in notifs}
+                        if serial not in self._seen_notifications:
+                            # Seed initial keys without spamming existing notifications
+                            self._seen_notifications[serial] = current_keys
+                            continue
+                        prev = self._seen_notifications[serial]
+                        for n in notifs:
+                            if n["key"] not in prev:
+                                pkg_short = n["pkg"].split(".")[-1].capitalize()
+                                title = f"{pkg_short}: {n['title']}" if n["title"] else pkg_short
+                                body = n["text"] or n["title"]
+                                self.mirrored_notification_ready.emit(serial, title, body)
+                        self._seen_notifications[serial] = current_keys
+                    except Exception:
+                        pass
+            finally:
+                self._notif_poll_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_mirrored_notification(self, serial: str, title: str, body: str):
+        alias = self.config.get_device_alias(serial) or serial
+        self._append_log("Notif", f"[{alias}] {title} — {body}")
+        self._notify(title, body, QSystemTrayIcon.Information, 4500, category="general")
+
     def _force_quit(self):
         self._append_log("System", "Quitting Scrcpy Studio...")
         self._save_window_geometry()
@@ -2130,6 +2269,10 @@ class MainWindow(QMainWindow):
             self._dpi_sync_timer.stop()
         if hasattr(self, "_biometric_timer"):
             self._biometric_timer.stop()
+        if hasattr(self, "_health_timer"):
+            self._health_timer.stop()
+        if hasattr(self, "_notif_timer"):
+            self._notif_timer.stop()
         for win in list(getattr(self, "secure_view_windows", {}).values()):
             try:
                 win.close()

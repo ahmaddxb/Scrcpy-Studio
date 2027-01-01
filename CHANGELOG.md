@@ -2,6 +2,21 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.24] - 2027-01-01
+
+### Added
+- **Wireless ADB Pairing by QR Code**: Added a **`📷 QR Pairing`** tab in `WirelessDialog` (`ui/components/wireless_dialog.py`, `qrcode>=7.4`) rendering standard Android 11+ `WIFI:T:ADB` QR codes via `QPainter`, polling `adb mdns services` off-thread, and automatically pairing and connecting once scanned.
+- **1-Click Desktop / DeX Mode Launcher (`🖥️ DeX`)**: Added a **`🖥️ DeX`** button in Quick Actions launching `1920x1080/240` landscape virtual displays (`--window-width 1280 --window-height 720`) with `allow_dex_decorations=True` (omits `--vd-desktop-mode` and `--no-vd-system-decorations` even on Android 17+).
+- **Graphics Renderer, Buffer, Encoders & View-Only Mode**: Added `--render-driver`, `--video-buffer`, `--video-encoder`, `--audio-encoder`, and **`👁️ View-Only Mode (--no-control)`** controls under **⚙️ Special Modes** (`ui/components/stream_panel.py`, `core/process_manager.py`).
+- **Live Scrcpy CLI Preview + Copy / Export `.bat`**: Added a live monospace command preview bar above the Launch button with 1-click **`📋 Copy`** and **`💾 .bat`** export buttons.
+- **Zero-Latency Input Injection in Secure View**: Upgraded `core/assets/SecureCapture.java` → `secureview.dex` (`25.8 KB`) with a persistent `stdin` command thread injecting `tap`, `swipe`, `key`, and Base64 `text` directly via `InputManager.injectInputEvent()`, enabling instant touch, drag, keyboard typing, and **`Ctrl+V`** clipboard paste inside `SecureViewWindow`.
+- **Auto-Detect `FLAG_SECURE` Screens**: Added `AdbManager.is_secure_window_active()` checking the `0x2000` (`FLAG_SECURE`) hex bitmask on the focused window from `dumpsys window displays` + `dumpsys window windows`, with a **`🛡️ Auto-open Secure View`** toggle in **Settings** (`auto_open_secure_view`).
+- **Phone Notification Mirroring (No Phone App Required)**: Added `AdbManager.get_active_notifications()` (`dumpsys notification --noredact`) with optional 5-second background polling (`notification_mirror_enabled` toggle in **Settings**) forwarding new phone notifications to Windows toasts and the **Logs** tab.
+- **Live Device Health & Stats Strip**: Added `AdbManager.get_device_health()` displaying battery temperature (`°C`), RAM usage (`%`), and Wi-Fi link speed (`Mbps`) directly on `DeviceCard`.
+
+### Fixed
+- **Companion Toolbar Navigation on Virtual / DeX Displays**: Updated `CompanionToolBar._send_key()` (`ui/components/companion_bar.py`) to pass `-d <displayId>` when targeting a virtual display, so **Recents**, **Home**, and **Back** control the DeX / virtual display window instead of Display 0.
+
 ## [v1.0.23] - 2027-01-01
 
 ### Added

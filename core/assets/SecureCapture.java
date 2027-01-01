@@ -11,14 +11,24 @@ import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.SystemClock;
+import android.util.Base64;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -256,6 +266,7 @@ public class SecureCapture {
         final AtomicInteger currentOrigW = new AtomicInteger(initW);
         final AtomicInteger currentOrigH = new AtomicInteger(initH);
         final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(System.out, 256 * 1024));
+        startInputListener(displayId, running);
 
         Thread drainThread = new Thread(() -> {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -393,8 +404,10 @@ public class SecureCapture {
         DataOutputStream out = new DataOutputStream(rawOut);
         ByteArrayOutputStream baos = new ByteArrayOutputStream(128 * 1024);
         int consecutiveErrors = 0;
+        AtomicBoolean streamRunning = new AtomicBoolean(true);
+        startInputListener(displayId, streamRunning);
 
-        while (true) {
+        while (streamRunning.get()) {
             long frameStart = System.currentTimeMillis();
             Bitmap bmp = null;
             Bitmap outBmp = null;
@@ -725,5 +738,133 @@ public class SecureCapture {
         } finally {
             hw.recycle();
         }
+    }
+
+    // =========================================================================
+    // Zero-latency stdin input injection (tap / swipe / key / text)
+    // =========================================================================
+    private static Object cachedInputManager = null;
+    private static Method cachedInjectMethod = null;
+    private static Method cachedSetDisplayIdMethod = null;
+    private static KeyCharacterMap cachedKcm = null;
+
+    private static void startInputListener(final int defaultDisplayId, final AtomicBoolean running) {
+        Thread inputThread = new Thread(() -> {
+            try {
+                BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+                String line;
+                while (running.get() && (line = reader.readLine()) != null) {
+                    line = line.trim();
+                    if (line.isEmpty()) continue;
+                    try {
+                        handleInputCommand(line, defaultDisplayId);
+                    } catch (Throwable t) {
+                        System.err.println("Input cmd failed (" + line + "): " + t.getMessage());
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }, "sv-input");
+        inputThread.setDaemon(true);
+        inputThread.start();
+    }
+
+    private static void handleInputCommand(String line, int defaultDisplayId) throws Exception {
+        String[] parts = line.split("\\s+");
+        if (parts.length == 0) return;
+        String cmd = parts[0];
+
+        if ("tap".equals(cmd) && parts.length >= 3) {
+            float x = Float.parseFloat(parts[1]);
+            float y = Float.parseFloat(parts[2]);
+            int disp = (parts.length >= 4) ? Integer.parseInt(parts[3]) : defaultDisplayId;
+            long now = SystemClock.uptimeMillis();
+            injectMotion(MotionEvent.ACTION_DOWN, now, now, x, y, disp);
+            injectMotion(MotionEvent.ACTION_UP, now, SystemClock.uptimeMillis(), x, y, disp);
+        } else if ("swipe".equals(cmd) && parts.length >= 5) {
+            float x1 = Float.parseFloat(parts[1]);
+            float y1 = Float.parseFloat(parts[2]);
+            float x2 = Float.parseFloat(parts[3]);
+            float y2 = Float.parseFloat(parts[4]);
+            int durMs = (parts.length >= 6) ? Math.max(40, Math.min(2000, Integer.parseInt(parts[5]))) : 180;
+            int disp = (parts.length >= 7) ? Integer.parseInt(parts[6]) : defaultDisplayId;
+            int steps = Math.max(4, Math.min(30, durMs / 16));
+            long stepSleep = Math.max(4L, durMs / steps);
+            long downTime = SystemClock.uptimeMillis();
+            injectMotion(MotionEvent.ACTION_DOWN, downTime, downTime, x1, y1, disp);
+            for (int i = 1; i <= steps; i++) {
+                float t = i / (float) steps;
+                float cx = x1 + (x2 - x1) * t;
+                float cy = y1 + (y2 - y1) * t;
+                try { Thread.sleep(stepSleep); } catch (InterruptedException ignored) {}
+                injectMotion(MotionEvent.ACTION_MOVE, downTime, SystemClock.uptimeMillis(), cx, cy, disp);
+            }
+            injectMotion(MotionEvent.ACTION_UP, downTime, SystemClock.uptimeMillis(), x2, y2, disp);
+        } else if ("key".equals(cmd) && parts.length >= 2) {
+            int keyCode = Integer.parseInt(parts[1]);
+            int disp = (parts.length >= 3) ? Integer.parseInt(parts[2]) : defaultDisplayId;
+            long now = SystemClock.uptimeMillis();
+            injectKey(KeyEvent.ACTION_DOWN, keyCode, now, now, 0, disp);
+            injectKey(KeyEvent.ACTION_UP, keyCode, now, SystemClock.uptimeMillis(), 0, disp);
+        } else if ("text".equals(cmd) && parts.length >= 2) {
+            String decoded = new String(Base64.decode(parts[1], Base64.DEFAULT), StandardCharsets.UTF_8);
+            int disp = (parts.length >= 3) ? Integer.parseInt(parts[2]) : defaultDisplayId;
+            if (cachedKcm == null) {
+                cachedKcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
+            }
+            KeyEvent[] events = cachedKcm.getEvents(decoded.toCharArray());
+            if (events != null) {
+                for (KeyEvent ev : events) {
+                    setEventDisplayId(ev, disp);
+                    injectEvent(ev);
+                }
+            }
+        }
+    }
+
+    private static void injectMotion(int action, long downTime, long eventTime, float x, float y, int displayId) throws Exception {
+        MotionEvent ev = MotionEvent.obtain(downTime, eventTime, action, x, y, 0);
+        ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        setEventDisplayId(ev, displayId);
+        try {
+            injectEvent(ev);
+        } finally {
+            ev.recycle();
+        }
+    }
+
+    private static void injectKey(int action, int keyCode, long downTime, long eventTime, int meta, int displayId) throws Exception {
+        KeyEvent ev = new KeyEvent(downTime, eventTime, action, keyCode, 0, meta,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
+        setEventDisplayId(ev, displayId);
+        injectEvent(ev);
+    }
+
+    private static void setEventDisplayId(InputEvent ev, int displayId) {
+        if (displayId <= 0) return;
+        try {
+            if (cachedSetDisplayIdMethod == null) {
+                cachedSetDisplayIdMethod = InputEvent.class.getMethod("setDisplayId", int.class);
+            }
+            cachedSetDisplayIdMethod.invoke(ev, displayId);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void injectEvent(InputEvent ev) throws Exception {
+        if (cachedInputManager == null || cachedInjectMethod == null) {
+            Object im = null;
+            try {
+                Class<?> img = Class.forName("android.hardware.input.InputManagerGlobal");
+                im = img.getMethod("getInstance").invoke(null);
+            } catch (Throwable ignored) {}
+            if (im == null) {
+                Class<?> imCls = Class.forName("android.hardware.input.InputManager");
+                im = imCls.getMethod("getInstance").invoke(null);
+            }
+            if (im == null) throw new IllegalStateException("InputManager unavailable");
+            cachedInputManager = im;
+            cachedInjectMethod = im.getClass().getMethod("injectInputEvent", InputEvent.class, int.class);
+        }
+        // INJECT_INPUT_EVENT_MODE_ASYNC = 0
+        cachedInjectMethod.invoke(cachedInputManager, ev, 0);
     }
 }

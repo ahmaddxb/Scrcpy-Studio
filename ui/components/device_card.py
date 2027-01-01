@@ -172,6 +172,12 @@ class DeviceCard(QFrame):
 
         main_layout.addLayout(mid_row)
 
+        # 2b. Compact Device Health Strip (battery temp, RAM %, Wi-Fi link speed)
+        self.health_label = QLabel("")
+        self.health_label.setStyleSheet("color: #64748B; font-size: 10px;")
+        self.health_label.setVisible(False)
+        main_layout.addWidget(self.health_label)
+
         # 3. Bottom Row: Control Buttons
         self.btn_row = QHBoxLayout()
         self.btn_row.setSpacing(6)
@@ -231,6 +237,24 @@ class DeviceCard(QFrame):
         self.btn_row.addWidget(self.unauth_label)
 
         main_layout.addLayout(self.btn_row)
+
+    def set_health_stats(self, temp_c=None, ram_pct=None, wifi_mbps=None):
+        """Update compact device telemetry line (hidden if offline or empty)."""
+        if self.is_offline or self.device.state != "device":
+            self.health_label.setVisible(False)
+            return
+        parts = []
+        if temp_c is not None:
+            parts.append(f"🌡 {temp_c:.1f}°C")
+        if ram_pct is not None:
+            parts.append(f"RAM {ram_pct}%")
+        if wifi_mbps is not None:
+            parts.append(f"📶 {wifi_mbps} Mbps")
+        if parts:
+            self.health_label.setText("  ·  ".join(parts))
+            self.health_label.setVisible(True)
+        else:
+            self.health_label.setVisible(False)
 
     def _show_timeout_menu(self):
         """Show a dropdown menu of selectable Android screen timeouts."""
