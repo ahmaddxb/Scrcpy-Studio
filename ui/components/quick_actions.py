@@ -50,6 +50,7 @@ class QuickActionBar(QFrame):
     action_triggered = Signal(str, str)  # action_name, message
     open_apps_requested = Signal()
     pull_active_app_requested = Signal(str)  # serial
+    secure_view_requested = Signal(str)  # serial
 
     def __init__(self, adb: AdbManager, config: Optional[ConfigManager] = None, process_manager=None, parent=None):
         super().__init__(parent)
@@ -180,14 +181,17 @@ class QuickActionBar(QFrame):
         grid.addWidget(self.btn_vol_up, 2, 2)
         grid.addWidget(self.btn_vol_down, 2, 3)
 
-        # Row 3: Advanced Actions (Move to PC, Restart ADB Server)
+        # Row 3: Advanced Actions (Move to PC, Secure View, Restart ADB)
         self.btn_pull_app = self._create_btn("🔀 Move to PC", self._pull_active_app)
         self.btn_pull_app.setToolTip("Detect whatever app is open on the phone and move it to a PC Virtual Display window")
-        self.btn_restart_adb = self._create_btn("🔄 Restart ADB Server", self._restart_adb)
+        self.btn_secure_view = self._create_btn("🛡️ Secure View", self._open_secure_view)
+        self.btn_secure_view.setToolTip("Open low-FPS interactive viewer for FLAG_SECURE apps that show black in Scrcpy (Android 14+)")
+        self.btn_restart_adb = self._create_btn("🔄 Restart ADB", self._restart_adb)
         self.btn_restart_adb.setToolTip("Restart the local ADB server daemon")
 
         grid.addWidget(self.btn_pull_app, 3, 0, 1, 2)
-        grid.addWidget(self.btn_restart_adb, 3, 2, 1, 2)
+        grid.addWidget(self.btn_secure_view, 3, 2)
+        grid.addWidget(self.btn_restart_adb, 3, 3)
 
         main_layout.addWidget(self.body_widget)
 
@@ -202,6 +206,11 @@ class QuickActionBar(QFrame):
         if not self.selected_serial:
             return
         self.pull_active_app_requested.emit(self.selected_serial)
+
+    def _open_secure_view(self):
+        if not self.selected_serial:
+            return
+        self.secure_view_requested.emit(self.selected_serial)
 
     def _turn_screen_on(self):
         if not self.selected_serial:

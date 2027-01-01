@@ -2,6 +2,15 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.23] - 2027-01-01
+
+### Added
+- **Secure View — 60 FPS Hardware H.264 `FLAG_SECURE` Viewer**: Added a zero-root, zero-Shizuku, zero-APK viewer (`core/assets/SecureCapture.java` → `core/assets/secureview.dex` `21.8 KB` + `ui/components/secure_view_window.py`) that uses Android 14–17+ `IWindowManager` capture APIs over `adb exec-out app_process` to display apps that go black in Scrcpy (such as banking/2FA screens). Streams zero-copy `HardwareBuffer` → `lockHardwareCanvas` → hardware **`MediaCodec` H.264 (`SVH1`)** decoded via PyAV (`av>=12.0.0`, zero `numpy` dependency) reaching **60+ FPS** over Wi-Fi on Android 17, with automatic JPEG fallback (`SV01`), quality/FPS presets (`540p/60`, `720p/30`, `720p/60`, `1080p/30`), interactive touch/drag/scroll forwarding, clipboard screenshots, and 1-click **`🛡️ Secure View`** buttons in **Quick Actions** and the **Companion Toolbar**.
+- **Live Fingerprint / Biometric Prompt Detection**: Added `AdbManager.get_biometric_prompt_state()` (`dumpsys biometric`) and 2-second off-thread polling (`_biometric_timer` in `ui/main_window.py`) while mirroring or Secure View is active. Logs and notifies on active fingerprint requests, displays a live amber banner inside **Secure View**, automatically turns the physical phone screen **ON** (`Alt+Shift+O`) when *Turn Phone Screen Off* is enabled, and turns it back **OFF** (`Alt+O`) 500 ms after authentication completes.
+
+### Fixed
+- **Secure View PyInstaller Compatibility & Error Reporting**: Replaced `frame.to_ndarray()` with `frame.reformat(format="rgb24")` + `planes[0]` so H.264 decoding has zero `numpy` dependency inside packaged executables, added real exception reporting in `SecureViewStreamWorker.run()`, and added `av>=12.0.0` to `requirements.txt`.
+
 ## [v1.0.22] - 2026-12-28
 
 ### Fixed

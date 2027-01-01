@@ -63,7 +63,7 @@ jobs:
           $iconArg = if (Test-Path "ui\assets\icon.ico") { "--icon=ui\assets\icon.ico" } else { "" }
           
           # Build lightweight standalone single-file executable without bundling external binaries
-          python -m PyInstaller --name="ScrcpyStudio-$ver" --onefile --noconsole --clean --noconfirm --distpath=dist --workpath=build --add-data="ui;ui" --add-data="core;core" $iconArg app.py
+          python -m PyInstaller --name="ScrcpyStudio-$ver" --onefile --noconsole --clean --noconfirm --distpath=dist --workpath=build --add-data="ui;ui" --add-data="core;core" --collect-all=av $iconArg app.py
           
           Write-Host "Built standalone single-file EXE:"
           Get-ChildItem -Path "dist"

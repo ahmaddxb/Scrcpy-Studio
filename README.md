@@ -91,6 +91,12 @@
 * **Drag-and-Drop & Non-Blocking Batch Transfers**: Drag files/folders from Windows Explorer directly onto the tab to upload, use **`📁 Upload Folder`**, 1-click **`📥 Save to Downloads`** (saves directly to `~/Downloads`), and run async batch downloads and deletes (`BatchTransferWorker`) with a live progress bar.
 * **Live Side Image Preview**: Collapsible **`🖼️ Preview`** pane debounces selection changes, decodes/downscales thumbnails off the UI thread (`PreviewLoadWorker`), displays pixel dimensions and metadata, and offers non-blocking **`👁️ Open`** and **`📋 Copy Image`** to clipboard.
 
+### 🛡️ 14. Secure View (60 FPS Hardware H.264 `FLAG_SECURE` Viewer) & Biometric Detection
+* **Zero-Setup `FLAG_SECURE` Viewer**: Bundled `core/assets/secureview.dex` (`21.8 KB`) runs via `adb exec-out app_process` (no root, no Shizuku, no APK installed) using Android 14–17+ `IWindowManager` capture APIs to display banking/2FA screens that turn black in Scrcpy.
+* **Hardware `MediaCodec` H.264 Streaming**: Zero-copy `HardwareBuffer` → `lockHardwareCanvas()` → hardware H.264 (`SVH1`) decoded via PyAV (`av>=12.0.0`, zero `numpy` dependency) reaching **~60+ FPS** over Wi-Fi on Android 17, with automatic JPEG fallback (`SV01`) and quality presets (`540p/60`, `720p/30`, `720p/60`, `1080p/30`).
+* **Interactive Touch & Controls**: Click → `tap`, drag → `swipe`, mouse wheel → scroll, plus **Back**, **Home**, **Recents**, **📸 Copy Screenshot**, and 1-click launch buttons in **Quick Actions** and the **Companion Toolbar**.
+* **Live Fingerprint Prompt Detection**: Background `dumpsys biometric` polling detects active fingerprint/biometric requests, logs & notifies the user, displays a live amber banner inside **Secure View**, automatically turns the physical phone screen **ON** when *Turn Phone Screen Off* is enabled, and turns it back **OFF** 500 ms after authentication completes.
+
 ---
 
 ## 🚀 Getting Started

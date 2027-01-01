@@ -444,6 +444,43 @@ class AdbManager:
 
         return {"keyguard_showing": keyguard_showing, "device_locked": device_locked}
 
+    def get_biometric_prompt_state(self, serial: str) -> Dict[str, object]:
+        """Inspect `dumpsys biometric` to detect an active BiometricPrompt / fingerprint request."""
+        code, out, _ = self._run_cmd(["-s", serial, "shell", "dumpsys", "biometric"], timeout=4)
+        if code != 0 or not out:
+            return {"active": False, "fingerprint": False, "package": ""}
+
+        # Map sensor ID -> modality (2 = fingerprint, 8 = face)
+        fp_sensor_ids = set()
+        for m in re.finditer(r"ID\((\d+)\).*?modality\s+(\d+)", out):
+            if m.group(2) == "2":
+                fp_sensor_ids.add(m.group(1))
+
+        active = False
+        fingerprint = False
+        pkg = ""
+
+        # Check CurrentSession line
+        m_sess = re.search(r"CurrentSession:\s*(.+)", out)
+        if m_sess:
+            line = m_sess.group(1)
+            if "cancelled: false" in line and "BiometricRequested: true" in line:
+                active = True
+                m_elig = re.search(r"Eligible:\{([^}]*)\}", line)
+                if m_elig:
+                    elig_ids = re.findall(r"\d+", m_elig.group(1))
+                    fingerprint = any(eid in fp_sensor_ids for eid in elig_ids) or not fp_sensor_ids
+                else:
+                    fingerprint = bool(fp_sensor_ids)
+
+        # Extract in-progress requesting package
+        m_prog = re.search(r"\[\s*in progress client\s*\]\s*\r?\n\s*-\s*[A-Z]+,\s*([^,\s]+),\s*[^,]+,\s*-+", out)
+        if m_prog:
+            active = True
+            pkg = m_prog.group(1).strip()
+
+        return {"active": active, "fingerprint": fingerprint, "package": pkg}
+
     def unlock_device_smart(
         self,
         serial: str,

@@ -199,6 +199,7 @@ class CompanionToolBar(QWidget):
         adb: AdbManager,
         config: Optional[ConfigManager] = None,
         on_pull_app: Optional[Callable[[str], None]] = None,
+        on_secure_view: Optional[Callable[[str, int], None]] = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -208,6 +209,7 @@ class CompanionToolBar(QWidget):
         self.adb = adb
         self.config = config
         self.on_pull_app = on_pull_app
+        self.on_secure_view = on_secure_view
 
         self.target_hwnd: Optional[int] = None
         self.is_collapsed: bool = False
@@ -402,6 +404,11 @@ class CompanionToolBar(QWidget):
             self._toggle_dock_side,
         )
         self.btn_pull = self._create_btn("🔀", "🔀 Move to PC\nTransfer active phone app to dedicated PC Virtual Display window", self._pull_active_app)
+        self.btn_secure_view = self._create_btn(
+            "🛡️",
+            "🛡️ Secure View\nOpen interactive viewer for FLAG_SECURE apps that appear black in Scrcpy (Android 14+)",
+            self._open_secure_view,
+        )
         self.btn_close = self._create_btn("✖", "✖ Close Toolbar\nClose this floating companion toolbar", self.close_toolbar)
         self.btn_close.setStyleSheet(
             "QPushButton { background: transparent; color: #EF4444; border: 1px solid transparent; border-radius: 6px; font-size: 12px; padding: 0px; text-align: center; min-width: 32px; max-width: 32px; min-height: 30px; max-height: 30px; }"
@@ -412,6 +419,7 @@ class CompanionToolBar(QWidget):
         self.actions_layout.addWidget(self.btn_pin_top)
         self.actions_layout.addWidget(self.btn_dock_side)
         self.actions_layout.addWidget(self.btn_pull)
+        self.actions_layout.addWidget(self.btn_secure_view)
         self.actions_layout.addWidget(self.btn_close)
 
         self.btn_layout.addWidget(self.actions_widget)
@@ -753,3 +761,12 @@ class CompanionToolBar(QWidget):
             self.on_pull_app(self.serial)
         else:
             self.action_triggered.emit("Move to PC", f"Move to PC requested for {self.serial}")
+
+    def _open_secure_view(self):
+        disp_id = self.process_manager.get_active_display_id(self.session_key)
+        if disp_id is None:
+            disp_id = 0
+        if self.on_secure_view:
+            self.on_secure_view(self.serial, int(disp_id))
+        else:
+            self.action_triggered.emit("Secure View", f"Secure View requested for {self.serial} (display #{disp_id})")

@@ -45,6 +45,7 @@ from ui.components.wireless_dialog import WirelessDialog
 from ui.components.companion_bar import CompanionToolBar
 from ui.components.device_profile_dialog import DeviceProfileDialog
 from ui.components.app_updater_dialog import AppUpdaterDialog
+from ui.components.secure_view_window import SecureViewWindow
 from core.app_updater import APP_VERSION, AppUpdateChecker
 from core.hotkey_manager import GlobalHotkeyManager
 
@@ -88,10 +89,12 @@ class MainWindow(QMainWindow):
     """Main application window for Scrcpy Studio."""
 
     auto_unlock_log = Signal(str)
+    biometric_state_changed = Signal(str, bool, bool, str)  # serial, active, is_fp, pkg
 
     def __init__(self, config_manager: ConfigManager, parent=None):
         super().__init__(parent)
         self.auto_unlock_log.connect(lambda msg: self._append_log("Unlock", msg))
+        self.biometric_state_changed.connect(self._on_biometric_state_changed)
         self.config = config_manager
         self.adb = AdbManager(self.config.get_scrcpy_bin_dir())
         self.process_manager = ProcessManager(self.config.get_scrcpy_bin_dir(), adb=self.adb, parent=self)
@@ -102,6 +105,10 @@ class MainWindow(QMainWindow):
         self.selected_serial: Optional[str] = None
         self.card_widgets: Dict[str, DeviceCard] = {}
         self.companion_bars: Dict[str, CompanionToolBar] = {}
+        self.secure_view_windows: Dict[str, SecureViewWindow] = {}
+        self._biometric_active_state: Dict[str, bool] = {}
+        self._biometric_woke_screen: Dict[str, bool] = {}
+        self._biometric_poll_busy: bool = False
         self.pending_app_transfers: Dict[str, Tuple[str, str, str]] = {}
 
         self.setWindowTitle(f"Scrcpy Studio {APP_VERSION} — Android Control & Mirroring")
@@ -186,6 +193,12 @@ class MainWindow(QMainWindow):
         # Immediately render initial pinned offline devices
         self._on_devices_updated([])
         self._start_scanner()
+        # Lightweight background biometric/fingerprint prompt watcher (runs only while mirroring)
+        self._biometric_timer = QTimer(self)
+        self._biometric_timer.setInterval(2000)
+        self._biometric_timer.timeout.connect(self._poll_biometric_prompts)
+        self._biometric_timer.start()
+
         # Attempt auto-connecting to pinned wireless devices on startup & periodically in background
         self._reconnect_worker: Optional[AutoReconnectWorker] = None
         QTimer.singleShot(500, self._auto_connect_pinned_devices)
@@ -503,6 +516,7 @@ class MainWindow(QMainWindow):
         )
         self.quick_actions.open_apps_requested.connect(lambda: self._switch_page(1))
         self.quick_actions.pull_active_app_requested.connect(self._on_pull_active_phone_app)
+        self.quick_actions.secure_view_requested.connect(lambda s: self._open_secure_view(s, 0))
 
         # Drop zone
         self.drop_zone.status_message.connect(
@@ -1475,6 +1489,7 @@ class MainWindow(QMainWindow):
                         adb=self.adb,
                         config=self.config,
                         on_pull_app=self._on_pull_active_phone_app,
+                        on_secure_view=self._open_secure_view,
                         parent=None,
                     )
                     bar.action_triggered.connect(
@@ -1989,6 +2004,123 @@ class MainWindow(QMainWindow):
             return
         self.tray_icon.showMessage(title, message, icon, duration_ms)
 
+    def _open_secure_view(self, serial: str, display_id: int = 0):
+        """Open (or focus) an interactive low-FPS Secure View window for FLAG_SECURE displays."""
+        if not serial:
+            return
+        key = f"{serial}::{display_id}"
+        existing = self.secure_view_windows.get(key)
+        if existing is not None:
+            try:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            except RuntimeError:
+                self.secure_view_windows.pop(key, None)
+
+        alias = self.config.get_device_alias(serial) or serial
+        win = SecureViewWindow(
+            adb=self.adb,
+            serial=serial,
+            display_name=alias,
+            display_id=int(display_id),
+            parent=None,
+        )
+        win.log_message.connect(lambda msg: self._append_log("SecureView", msg))
+        win.destroyed.connect(lambda _obj=None, k=key: self.secure_view_windows.pop(k, None))
+        self.secure_view_windows[key] = win
+        win.show()
+        self._append_log("SecureView", f"Opened Secure View for {alias} (display #{display_id})")
+
+    def _poll_biometric_prompts(self):
+        """Check active mirroring/Secure View devices off-thread for fingerprint prompts."""
+        if self._biometric_poll_busy:
+            return
+        targets = set()
+        for k, sess in list(self.process_manager.sessions.items()):
+            dev = getattr(sess, "device_serial", "") or k.split("::")[0]
+            if dev:
+                targets.add(dev)
+        for k in list(self.secure_view_windows.keys()):
+            dev = k.split("::")[0]
+            if dev:
+                targets.add(dev)
+        if not targets:
+            return
+
+        self._biometric_poll_busy = True
+
+        def _worker():
+            try:
+                for serial in targets:
+                    try:
+                        st = self.adb.get_biometric_prompt_state(serial)
+                        is_active = bool(st.get("active"))
+                        is_fp = bool(st.get("fingerprint"))
+                        pkg = str(st.get("package", "") or "")
+                        self.biometric_state_changed.emit(serial, is_active, is_fp, pkg)
+                    except Exception:
+                        pass
+            finally:
+                self._biometric_poll_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_biometric_state_changed(self, serial: str, is_active: bool, is_fp: bool, pkg: str):
+        prev = self._biometric_active_state.get(serial, False)
+        if is_active == prev:
+            return
+        self._biometric_active_state[serial] = is_active
+        alias = self.config.get_device_alias(serial) or serial
+
+        # Update any open Secure View windows for this device
+        for k, win in list(self.secure_view_windows.items()):
+            if k.split("::")[0] == serial:
+                try:
+                    win.set_biometric_prompt(is_active, is_fp, pkg)
+                except RuntimeError:
+                    pass
+
+        if is_active:
+            kind = "Fingerprint" if is_fp else "Biometric"
+            src = f" ({pkg})" if pkg else ""
+            self._append_log("Biometric", f"👆 {kind} requested on {alias}{src}")
+            self._notify(
+                f"{kind} Required",
+                f"Scan your {'fingerprint' if is_fp else 'biometrics'} on {alias}{src}",
+                QSystemTrayIcon.Information,
+                4000,
+                category="general",
+            )
+            # If the user mirrors with Screen Off, wake the physical screen so they can see the sensor
+            dev_settings = self.config.get_device_settings(serial)
+            if dev_settings.get("turn_screen_off", False) and self.process_manager.is_running(serial):
+                self._biometric_woke_screen[serial] = True
+                threading.Thread(
+                    target=lambda s=serial: self.process_manager.send_scrcpy_shortcut(s, "screen_on"),
+                    daemon=True,
+                ).start()
+                self._append_log("Biometric", f"Turned physical screen ON for {alias} to authenticate")
+        else:
+            self._append_log("Biometric", f"Biometric prompt cleared on {alias}")
+            if self._biometric_woke_screen.pop(serial, False) and self.process_manager.is_running(serial):
+                QTimer.singleShot(
+                    500,
+                    lambda s=serial, a=alias: self._restore_screen_off_after_biometric(s, a),
+                )
+
+    def _restore_screen_off_after_biometric(self, serial: str, alias: str):
+        if not self.process_manager.is_running(serial):
+            return
+        if self._biometric_active_state.get(serial, False):
+            return  # Another biometric prompt appeared during the delay
+        threading.Thread(
+            target=lambda s=serial: self.process_manager.send_scrcpy_shortcut(s, "screen_off"),
+            daemon=True,
+        ).start()
+        self._append_log("Biometric", f"Turned physical screen back OFF for {alias}")
+
     def _force_quit(self):
         self._append_log("System", "Quitting Scrcpy Studio...")
         self._save_window_geometry()
@@ -1996,6 +2128,14 @@ class MainWindow(QMainWindow):
             self._bg_reconnect_timer.stop()
         if hasattr(self, "_dpi_sync_timer"):
             self._dpi_sync_timer.stop()
+        if hasattr(self, "_biometric_timer"):
+            self._biometric_timer.stop()
+        for win in list(getattr(self, "secure_view_windows", {}).values()):
+            try:
+                win.close()
+            except Exception:
+                pass
+        self.secure_view_windows.clear()
         if hasattr(self, "hotkey_manager"):
             self.hotkey_manager.cleanup()
         self.tray_icon.hide()
