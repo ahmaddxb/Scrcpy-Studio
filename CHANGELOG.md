@@ -2,6 +2,11 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.26] - 2027-01-01
+
+### Changed
+- **Android 13+ Non-Deprecated `Parcel.readParcelable` API**: Updated `readScreenCaptureResult()` in `core/assets/SecureCapture.java` to call `readParcelable(ClassLoader, Class)` and recompiled `core/assets/secureview.dex` with zero `-Xlint:deprecation` warnings.
+
 ## [v1.0.25] - 2027-01-01
 
 ### Fixed

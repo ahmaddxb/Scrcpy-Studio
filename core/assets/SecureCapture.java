@@ -658,7 +658,7 @@ public class SecureCapture {
             } catch (Throwable ignored) {}
         }
         data.setDataPosition(start);
-        return data.readParcelable(cachedResultClass.getClassLoader());
+        return data.readParcelable(cachedResultClass.getClassLoader(), cachedResultClass);
     }
 
     private static void closeResultQuietly(Object res) {
