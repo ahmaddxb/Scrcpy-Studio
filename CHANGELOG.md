@@ -2,6 +2,11 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.25] - 2027-01-01
+
+### Fixed
+- **Secure View Video & Control Dual-Channel Fix**: Replaced `adb shell -T` (which corrupted binary H.264 bytes) and unidirectional `adb exec-out` `stdin` (which dropped touch/key input) with a dedicated dual-channel transport matching Scrcpy's architecture: bit-exact `adb exec-out` for **60+ FPS H.264 video** and `adb forward` → `LocalServerSocket` (`scrcpy_sv_<displayId>`) with `TCP_NODELAY` for instant zero-latency clicks, drags, scrolls, typing, and **`Ctrl+V`** paste (`core/assets/SecureCapture.java` → `secureview.dex` + `ui/components/secure_view_window.py`). Cleans up forwarded ports automatically on close.
+
 ## [v1.0.24] - 2027-01-01
 
 ### Added

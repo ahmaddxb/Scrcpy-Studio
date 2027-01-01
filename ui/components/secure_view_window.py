@@ -1,5 +1,6 @@
 import base64
 import os
+import socket
 import struct
 import subprocess
 import threading
@@ -78,24 +79,78 @@ class SecureViewStreamWorker(QThread):
         self.mode = "h264" if (mode == "h264" and HAS_PYAV) else "stream"
         self._stop_flag = False
         self._proc: Optional[subprocess.Popen] = None
+        self._ctrl_sock: Optional[socket.socket] = None
+        self._ctrl_port: Optional[int] = None
         self._stdin_lock = threading.Lock()
 
+    def _connect_control_socket(self):
+        """Forward a local TCP port to the DEX LocalServerSocket for zero-latency control."""
+        sock_name = f"scrcpy_sv_{self.display_id}"
+        try:
+            r = subprocess.run(
+                [self.adb_bin, "-s", self.serial, "forward", "tcp:0", f"localabstract:{sock_name}"],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                creationflags=_win_creation_flags(),
+                timeout=5,
+            )
+            if r.returncode != 0 or not r.stdout.strip().isdigit():
+                return
+            port = int(r.stdout.strip())
+            self._ctrl_port = port
+            for _ in range(15):
+                if self._stop_flag:
+                    return
+                try:
+                    s = socket.create_connection(("127.0.0.1", port), timeout=1.0)
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    self._ctrl_sock = s
+                    return
+                except Exception:
+                    time.sleep(0.08)
+        except Exception:
+            pass
+
+    def _close_control_socket(self):
+        s = self._ctrl_sock
+        self._ctrl_sock = None
+        if s is not None:
+            try:
+                s.close()
+            except Exception:
+                pass
+        port = self._ctrl_port
+        self._ctrl_port = None
+        if port is not None:
+            try:
+                subprocess.run(
+                    [self.adb_bin, "-s", self.serial, "forward", "--remove", f"tcp:{port}"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=_win_creation_flags(),
+                    timeout=3,
+                )
+            except Exception:
+                pass
+
     def send_command(self, line: str) -> bool:
-        """Send a zero-latency input command over the open app_process stdin pipe."""
-        proc = self._proc
-        if proc is None or proc.poll() is not None or proc.stdin is None:
+        """Send a zero-latency input command over the forwarded LocalServerSocket control channel."""
+        s = self._ctrl_sock
+        if s is None:
             return False
         payload = (line.strip() + "\n").encode("utf-8")
         try:
             with self._stdin_lock:
-                proc.stdin.write(payload)
-                proc.stdin.flush()
+                s.sendall(payload)
             return True
         except Exception:
             return False
 
     def stop(self):
         self._stop_flag = True
+        self._close_control_socket()
         proc = self._proc
         if proc and proc.poll() is None:
             try:
@@ -160,7 +215,8 @@ class SecureViewStreamWorker(QThread):
         if self._stop_flag:
             return
 
-        # 2. Launch persistent app_process stream over adb exec-out
+        # 2. Launch persistent app_process stream over bit-exact `adb exec-out`
+        #    (control commands use a separate `adb forward` LocalServerSocket channel)
         cmd = [
             self.adb_bin,
             "-s",
@@ -183,13 +239,15 @@ class SecureViewStreamWorker(QThread):
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                stdin=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
                 bufsize=0,
                 creationflags=_win_creation_flags(),
             )
         except Exception as e:
             self.error_occurred.emit(f"Failed to launch stream: {e}")
             return
+
+        threading.Thread(target=self._connect_control_socket, daemon=True).start()
 
         stream = self._proc.stdout
         if stream is None:
@@ -285,6 +343,7 @@ class SecureViewStreamWorker(QThread):
         except Exception as e:
             stream_error = f"{type(e).__name__}: {e}"
         finally:
+            self._close_control_socket()
             stderr_text = ""
             proc = self._proc
             self._proc = None

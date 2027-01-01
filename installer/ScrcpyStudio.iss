@@ -2,7 +2,7 @@
 ; Overridable via ISCC.exe /D<Name>=<Value>
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.24"
+  #define MyAppVersion "1.0.25"
 #endif
 
 #ifndef SourceExe
@@ -18,7 +18,7 @@
 #endif
 
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "ScrcpyStudio-Setup-v1.0.24"
+  #define OutputBaseFilename "ScrcpyStudio-Setup-v1.0.25"
 #endif
 
 [Setup]

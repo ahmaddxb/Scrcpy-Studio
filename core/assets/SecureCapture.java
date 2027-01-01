@@ -7,6 +7,8 @@ import android.hardware.HardwareBuffer;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -749,23 +751,46 @@ public class SecureCapture {
     private static KeyCharacterMap cachedKcm = null;
 
     private static void startInputListener(final int defaultDisplayId, final AtomicBoolean running) {
-        Thread inputThread = new Thread(() -> {
+        final String socketName = "scrcpy_sv_" + defaultDisplayId;
+        Thread serverThread = new Thread(() -> {
+            LocalServerSocket server = null;
             try {
-                BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-                String line;
-                while (running.get() && (line = reader.readLine()) != null) {
-                    line = line.trim();
-                    if (line.isEmpty()) continue;
-                    try {
-                        handleInputCommand(line, defaultDisplayId);
-                    } catch (Throwable t) {
-                        System.err.println("Input cmd failed (" + line + "): " + t.getMessage());
+                server = new LocalServerSocket(socketName);
+                while (running.get()) {
+                    final LocalSocket client = server.accept();
+                    if (!running.get()) {
+                        try { client.close(); } catch (Throwable ignored) {}
+                        break;
                     }
+                    Thread clientThread = new Thread(() -> {
+                        try (LocalSocket s = client;
+                             BufferedReader reader = new BufferedReader(
+                                     new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))) {
+                            String line;
+                            while (running.get() && (line = reader.readLine()) != null) {
+                                line = line.trim();
+                                if (line.isEmpty()) continue;
+                                try {
+                                    handleInputCommand(line, defaultDisplayId);
+                                } catch (Throwable t) {
+                                    System.err.println("Input cmd failed (" + line + "): " + t.getMessage());
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }, "sv-ctrl-client");
+                    clientThread.setDaemon(true);
+                    clientThread.start();
                 }
-            } catch (Throwable ignored) {}
-        }, "sv-input");
-        inputThread.setDaemon(true);
-        inputThread.start();
+            } catch (Throwable t) {
+                System.err.println("Control socket failed (" + socketName + "): " + t.getMessage());
+            } finally {
+                if (server != null) {
+                    try { server.close(); } catch (Throwable ignored) {}
+                }
+            }
+        }, "sv-ctrl-server");
+        serverThread.setDaemon(true);
+        serverThread.start();
     }
 
     private static void handleInputCommand(String line, int defaultDisplayId) throws Exception {
