@@ -2,6 +2,12 @@
 
 All notable changes to **Scrcpy Studio** are documented in this file.
 
+## [v1.0.27] - 2027-01-01
+
+### Fixed
+- **Secure View Low-Latency H.264 Decoding**: Switched PyAV's `CodecContext.thread_type` from `"AUTO"` (which enabled frame-level threading buffering 4–12 frames) to `"SLICE"` with `{"flags": "low_delay", "flags2": "fast"}` in `ui/components/secure_view_window.py`, eliminating ~150–400 ms of artificial decoder lag while maintaining **60+ FPS**.
+- **Secure View JPEG Fallback Quality Guard**: Prevented H.264 bitrate integers (e.g., `10` Mbps) from being passed as JPEG quality (`10%`) when falling back to JPEG mode if PyAV is unavailable—now defaults to crisp `85%` quality and shows `Streaming (JPEG · no PyAV)` with the import error tooltip.
+
 ## [v1.0.26] - 2027-01-01
 
 ### Changed

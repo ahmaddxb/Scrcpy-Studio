@@ -28,12 +28,14 @@ FRAME_MAGIC = b"SV01"
 H264_MAGIC = b"SVH1"
 REMOTE_DEX_PATH = "/data/local/tmp/secureview.dex"
 
+PYAV_IMPORT_ERR = ""
 try:
     import av as _pyav
     HAS_PYAV = True
-except Exception:
+except Exception as _e:
     _pyav = None
     HAS_PYAV = False
+    PYAV_IMPORT_ERR = f"{type(_e).__name__}: {_e}"
 
 # (label, mode, max_width, param[bitrateMbps or jpegQuality], target_fps)
 QUALITY_PRESETS = [
@@ -74,9 +76,14 @@ class SecureViewStreamWorker(QThread):
         self.serial = serial
         self.display_id = display_id
         self.max_width = max_width
-        self.quality = quality  # bitrateMbps for h264, JPEG quality for stream
         self.target_fps = target_fps
-        self.mode = "h264" if (mode == "h264" and HAS_PYAV) else "stream"
+        if mode == "h264" and HAS_PYAV:
+            self.mode = "h264"
+            self.quality = quality  # bitrateMbps for H.264
+        else:
+            self.mode = "stream"
+            # Never pass an H.264 bitrate integer (e.g. 4..10 Mbps) as JPEG quality (would be 4..10%!)
+            self.quality = quality if (mode == "stream" and quality >= 20) else 85
         self._stop_flag = False
         self._proc: Optional[subprocess.Popen] = None
         self._ctrl_sock: Optional[socket.socket] = None
@@ -263,7 +270,9 @@ class SecureViewStreamWorker(QThread):
         try:
             if self.mode == "h264":
                 codec_ctx = _pyav.CodecContext.create("h264", "r")
-                codec_ctx.thread_type = "AUTO"
+                # Disable frame-level threading (which buffers 4-12 frames and causes lag!)
+                codec_ctx.thread_type = "SLICE"
+                codec_ctx.options = {"flags": "low_delay", "flags2": "fast"}
                 while not self._stop_flag:
                     if not self._sync_magic(stream, H264_MAGIC):
                         break
@@ -337,7 +346,10 @@ class SecureViewStreamWorker(QThread):
 
                     if first_frame:
                         first_frame = False
-                        self.status_changed.emit("Streaming (JPEG)")
+                        if not HAS_PYAV and PYAV_IMPORT_ERR:
+                            self.status_changed.emit("Streaming (JPEG · no PyAV)")
+                        else:
+                            self.status_changed.emit("Streaming (JPEG)")
 
                     self.frame_ready.emit(img, orig_w, orig_h, current_fps)
         except Exception as e:
@@ -541,6 +553,8 @@ class SecureViewWindow(QWidget):
 
         self.lbl_status = QLabel("Connecting...")
         self.lbl_status.setStyleSheet("color: #38BDF8; font-size: 11px; font-weight: bold;")
+        if not HAS_PYAV and PYAV_IMPORT_ERR:
+            self.lbl_status.setToolTip(f"PyAV unavailable (using crisp 85% JPEG fallback): {PYAV_IMPORT_ERR}")
         top_row.addWidget(self.lbl_status, 1)
 
         self.lbl_fps = QLabel("0.0 FPS")
